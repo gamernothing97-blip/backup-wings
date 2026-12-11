@@ -4,10 +4,10 @@
 
 <br/>
 
-<img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=800&size=44&duration=2600&pause=1200&color=8DFFE6&background=06131A&center=true&vCenter=true&width=760&height=110&lines=LORD+DIABLO;Created+by+lord_diablo;Wings+Backup+Tool" alt="lord_diablo" />
+<img src="assets/lord_diablo.gif" alt="lord_diablo" width="760" />
 
-<!-- Matrix GIF: upload assets/lord_diablo.gif to the repo, then remove the comment markers around the img line below.
-<img src="assets/lord_diablo.gif" alt="lord_diablo" width="720" />
+<!-- Fallback (works without uploading any file): delete the img line above and remove the comment markers around the line below.
+<img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=500&size=52&duration=3500&pause=100000&repeat=false&color=3CF0C8&background=06131A&center=true&vCenter=true&width=760&height=120&lines=CREATED+BY+LORD_DIABLO" alt="Created by lord_diablo" />
 -->
 
 
