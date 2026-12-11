@@ -4,7 +4,7 @@
 
 <br/>
 
-<img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=800&size=44&duration=2600&pause=1200&color=8DFFE6&background=06131A&center=true&vCenter=true&width=760&height=110&lines=LORD+DIABLO;Created+by+lord_diablo;Wings+Backup+Tool" alt="lord_diablo" />
+<img src="assets/lord_diablo.gif" alt="lord_diablo" width="720" />
 
 
 <br/><br/>
