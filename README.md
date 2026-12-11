@@ -1,3 +1,4 @@
+![Uploading lord_diablo.gif…]()
 <div align="center">
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f0c29,50:302b63,100:b31217&height=170&section=header&text=Wings%20Backup%20Tool&fontSize=48&fontColor=ffffff&animation=fadeIn&fontAlignY=36&desc=Backup%20%C2%B7%20Restore%20%C2%B7%20Wings%20Control%20%C2%B7%20Certificate%20Manager&descSize=16&descAlignY=58" alt="Wings Backup Tool" width="100%" />
