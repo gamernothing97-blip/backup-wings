@@ -4,7 +4,7 @@
 
 <br/>
 
-<img src="assets/lord_diablo.gif" alt="lord_diablo" width="760" />
+<img src="lord_diablo.gif" alt="lord_diablo" width="760" />
 
 <!-- Fallback (works without uploading any file): delete the img line above and remove the comment markers around the line below.
 <img src="https://readme-typing-svg.demolab.com?font=JetBrains+Mono&weight=500&size=52&duration=3500&pause=100000&repeat=false&color=3CF0C8&background=06131A&center=true&vCenter=true&width=760&height=120&lines=CREATED+BY+LORD_DIABLO" alt="Created by lord_diablo" />
