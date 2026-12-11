@@ -50,7 +50,7 @@ A one-file tool for a Pterodactyl Wings VPS. It backs up the Wings data to Gofil
 
 ### Look and feel
 - Small loading animation with "Created by lord_diablo" when you choose a menu option.
-- Everything on screen is in English.
+
 
 ## Menu
 
@@ -71,8 +71,10 @@ A one-file tool for a Pterodactyl Wings VPS. It backs up the Wings data to Gofil
 
 ## Quick start
 
-1. Copy `wings-backup-install.sh` to the VPS.
-2. Run it as root: `sudo bash wings-backup-install.sh`
-3. Enter and verify the Discord webhook, then the Gofile API token.
-4. In the menu press `1` to start auto backup.
-5. Open the menu any time with `wingsbackup`.
+1. `git cline https://github.com/gamernothing97-blip/backup-wings/`.
+2. next you go inside the file ``cd backup-wings``
+3. Run it as root: `sudo bash wings-backup-install.sh`
+4. take your discord -> server channel setting -> integration -> create webbook copy link save it, gofile = link https://gofile.io/
+5. Enter and verify the Discord webhook, then the Gofile API token.
+6. In the menu press `1` to start auto backup.
+7. Open the menu any time with `wingsbackup`.
