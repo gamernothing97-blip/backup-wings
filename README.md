@@ -4,7 +4,7 @@
 
 <br/>
 
-<img src="https://raw.githubusercontent.com/gamernothing97-blip/backup-wings/main/assets/lord_diablo.svg" alt="lord_diablo" width="720" />
+<img src="assets/lord_diablo.gif" alt="lord_diablo" width="720" />
 
 <br/><br/>
 
