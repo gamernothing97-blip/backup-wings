@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f0c29,50:302b63,100:b31217&height=200&section=header&text=Wings%20Backup%20Tool&fontSize=46&fontColor=ffffff&fontAlignY=38&desc=Backup%20%C2%B7%20Restore%20%C2%B7%20Manage%20Pterodactyl%20Wings&descSize=16&descAlignY=60" alt="Wings Backup Tool" />
+<img src="assets/banner.svg" alt="Wings Backup Tool" width="760" />
 
-<a href="https://github.com/gamernothing97-blip/backup-wings">
-  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=24&duration=1800&pause=700&color=FF3B3B&center=true&vCenter=true&width=520&height=50&lines=Loading+lord_diablo+.;Loading+lord_diablo+..;Loading+lord_diablo+...;Loading+lord_diablo+%5B%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A1%E2%96%A1%E2%96%A1%E2%96%A1%E2%96%A1%5D+40%25;Loading+lord_diablo+%5B%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A1%E2%96%A1%5D+75%25;Loading+lord_diablo+%5B%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%5D+100%25" alt="Loading lord_diablo" />
-</a>
+<br/>
+
+<img src="assets/lord_diablo.svg" alt="lord_diablo" width="720" />
 
 <br/>
 
