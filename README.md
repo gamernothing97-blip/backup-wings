@@ -1,8 +1,33 @@
+<div align="center">
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f0c29,50:302b63,100:b31217&height=200&section=header&text=Wings%20Backup%20Tool&fontSize=46&fontColor=ffffff&fontAlignY=38&desc=Backup%20%C2%B7%20Restore%20%C2%B7%20Manage%20Pterodactyl%20Wings&descSize=16&descAlignY=60" alt="Wings Backup Tool" />
+
+<a href="https://github.com/gamernothing97-blip/backup-wings">
+  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=24&duration=1800&pause=700&color=FF3B3B&center=true&vCenter=true&width=520&height=50&lines=Loading+lord_diablo+.;Loading+lord_diablo+..;Loading+lord_diablo+...;Loading+lord_diablo+%5B%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A1%E2%96%A1%E2%96%A1%E2%96%A1%E2%96%A1%5D+40%25;Loading+lord_diablo+%5B%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A1%E2%96%A1%5D+75%25;Loading+lord_diablo+%5B%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%E2%96%A0%5D+100%25" alt="Loading lord_diablo" />
+</a>
+
+<br/>
+
+<a href="https://discord.com/users/1448685263193903337">
+  <img src="https://img.shields.io/badge/Discord-lord__diablo-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord - lord_diablo" />
+</a>
+<a href="https://github.com/gamernothing97-blip/backup-wings">
+  <img src="https://img.shields.io/badge/GitHub-backup--wings-181717?style=for-the-badge&logo=github&logoColor=white" alt="GitHub" />
+</a>
+<img src="https://img.shields.io/badge/Runs%20as-root-b31217?style=for-the-badge&logo=linux&logoColor=white" alt="Root" />
+<img src="https://img.shields.io/badge/Made%20for-Pterodactyl%20Wings-0a3d91?style=for-the-badge" alt="Pterodactyl Wings" />
+
+</div>
+
+<br/>
+
 # Wings Backup Tool
 
 **Created by lord_diablo**
 
 A one-file tool for a Pterodactyl Wings VPS. It backs up the Wings data to Gofile, reports to Discord, restores a backup, and manages the Wings service and its SSL certificate from one simple menu.
+
+---
 
 ## Features
 
@@ -51,6 +76,7 @@ A one-file tool for a Pterodactyl Wings VPS. It backs up the Wings data to Gofil
 ### Look and feel
 - Small loading animation with "Created by lord_diablo" when you choose a menu option.
 
+---
 
 ## Menu
 
@@ -69,6 +95,8 @@ A one-file tool for a Pterodactyl Wings VPS. It backs up the Wings data to Gofil
 | g | Gofile API token (change / verify) |
 | 0 | Exit |
 
+---
+
 ## Quick start
 
 1. `git cline https://github.com/gamernothing97-blip/backup-wings/`.
@@ -78,3 +106,21 @@ A one-file tool for a Pterodactyl Wings VPS. It backs up the Wings data to Gofil
 5. Enter and verify the Discord webhook, then the Gofile API token.
 6. In the menu press `1` to start auto backup.
 7. Open the menu any time with `wingsbackup`.
+
+---
+
+## Contact
+
+<div align="center">
+
+Questions, bugs or ideas? Find me on Discord.
+
+<a href="https://discord.com/users/1448685263193903337">
+  <img src="https://img.shields.io/badge/Message%20me%20on%20Discord-lord__diablo-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord - lord_diablo" />
+</a>
+
+<br/><br/>
+
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:b31217,50:302b63,100:0f0c29&height=100&section=footer" alt="" />
+
+</div>
