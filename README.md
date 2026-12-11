@@ -1,12 +1,12 @@
 <div align="center">
 
-<img src="assets/banner.svg" alt="Wings Backup Tool" width="760" />
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:0f0c29,50:302b63,100:b31217&height=170&section=header&text=Wings%20Backup%20Tool&fontSize=48&fontColor=ffffff&animation=fadeIn&fontAlignY=36&desc=Backup%20%C2%B7%20Restore%20%C2%B7%20Wings%20Control%20%C2%B7%20Certificate%20Manager&descSize=16&descAlignY=58" alt="Wings Backup Tool" width="100%" />
 
 <br/>
 
 <img src="assets/lord_diablo.svg" alt="lord_diablo" width="720" />
 
-<br/>
+<br/><br/>
 
 <a href="https://discord.com/users/1448685263193903337">
   <img src="https://img.shields.io/badge/Discord-lord__diablo-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord - lord_diablo" />
@@ -16,6 +16,20 @@
 </a>
 <img src="https://img.shields.io/badge/Runs%20as-root-b31217?style=for-the-badge&logo=linux&logoColor=white" alt="Root" />
 <img src="https://img.shields.io/badge/Made%20for-Pterodactyl%20Wings-0a3d91?style=for-the-badge" alt="Pterodactyl Wings" />
+
+<br/>
+
+<img src="https://img.shields.io/badge/Shell-Bash-4EAA25?style=flat-square&logo=gnubash&logoColor=white" alt="Bash" />
+<img src="https://img.shields.io/badge/Platform-Linux%20VPS-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" />
+<img src="https://img.shields.io/badge/Storage-Gofile-00B4D8?style=flat-square" alt="Gofile" />
+<img src="https://img.shields.io/badge/Alerts-Discord%20Webhook-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord Webhook" />
+<img src="https://img.shields.io/badge/Status-Active-success?style=flat-square" alt="Status" />
+<a href="https://github.com/gamernothing97-blip/backup-wings/stargazers">
+  <img src="https://img.shields.io/github/stars/gamernothing97-blip/backup-wings?style=flat-square&logo=github" alt="Stars" />
+</a>
+<a href="https://github.com/gamernothing97-blip/backup-wings/issues">
+  <img src="https://img.shields.io/github/issues/gamernothing97-blip/backup-wings?style=flat-square" alt="Issues" />
+</a>
 
 </div>
 
@@ -99,13 +113,27 @@ A one-file tool for a Pterodactyl Wings VPS. It backs up the Wings data to Gofil
 
 ## Quick start
 
-1. `git cline https://github.com/gamernothing97-blip/backup-wings/`.
-2. next you go inside the file ``cd backup-wings``
-3. Run it as root: `sudo bash wings-backup-install.sh`
-4. take your discord -> server channel setting -> integration -> create webbook copy link save it, gofile = link https://gofile.io/
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/gamernothing97-blip/backup-wings.git
+   ```
+2. Go inside the folder:
+   ```bash
+   cd backup-wings
+   ```
+3. Run it as root:
+   ```bash
+   sudo bash wings-backup-install.sh
+   ```
+4. Get your credentials ready:
+   - **Discord webhook:** open your Discord server, go to *Channel Settings → Integrations → Webhooks → New Webhook*, then copy the webhook URL and save it.
+   - **Gofile API token:** log in at [gofile.io](https://gofile.io/) and copy your token from your profile page.
 5. Enter and verify the Discord webhook, then the Gofile API token.
 6. In the menu press `1` to start auto backup.
-7. Open the menu any time with `wingsbackup`.
+7. Open the menu any time with:
+   ```bash
+   wingsbackup
+   ```
 
 ---
 
@@ -118,9 +146,12 @@ Questions, bugs or ideas? Find me on Discord.
 <a href="https://discord.com/users/1448685263193903337">
   <img src="https://img.shields.io/badge/Message%20me%20on%20Discord-lord__diablo-5865F2?style=for-the-badge&logo=discord&logoColor=white" alt="Discord - lord_diablo" />
 </a>
+<a href="https://github.com/gamernothing97-blip/backup-wings/issues">
+  <img src="https://img.shields.io/badge/Report%20an%20Issue-GitHub-181717?style=for-the-badge&logo=github&logoColor=white" alt="Report an issue" />
+</a>
 
 <br/><br/>
 
-<img src="https://capsule-render.vercel.app/api?type=waving&color=0:b31217,50:302b63,100:0f0c29&height=100&section=footer" alt="" />
+<img src="https://capsule-render.vercel.app/api?type=waving&color=0:b31217,50:302b63,100:0f0c29&height=100&section=footer" alt="" width="100%" />
 
 </div>
