@@ -120,12 +120,10 @@ A one-file tool for a Pterodactyl Wings VPS. It backs up the Wings data to Gofil
 
 1. Clone the repository:
    ```bash
-   git clone https://github.com/gamernothing97-blip/backup-wings.git
+   nano wings-backup-install.sh
    ```
-2. Go inside the folder:
-   ```bash
-   cd backup-wings
-   ```
+2. Copy:
+   - **Copy all code of wings-backup-install.sh file then do ctrl + O then enter , then ctrl + X**
 3. Run it as root:
    ```bash
    sudo bash wings-backup-install.sh
