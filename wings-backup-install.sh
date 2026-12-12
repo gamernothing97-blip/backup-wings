@@ -1,14 +1,323 @@
-# ===== First detect whether auto backup is already running; if it is, stop it completely =====
-# (we do not rely on the old version's stop, so this has its own reliable kill)
-BRAND="Created by lord_diablo"
-# Short loading animation with the author tag (about 5 seconds; one plain line when there is no terminal)
-loading() {
-  local msg="${1:-Loading}" i frames='|/-\'
-  if [[ ! -t 1 ]]; then echo "$msg ...  [$BRAND]"; return 0; fi
-  for ((i = 0; i < 25; i++)); do printf '\r  %s  %s  -  %s ' "${frames:i%4:1}" "$msg" "$BRAND"; sleep 0.2; done
-  printf '\r\033[K'; echo "  $msg - $BRAND"
+#!/usr/bin/env bash
+# =====================================================================
+#  Wings Backup & Setup Tool - installer
+#  Created & Developed by lord_diablo
+#  Run as root:  sudo bash wings-backup-install.sh
+#  Afterwards open the tool with:  wingsbackup
+# =====================================================================
+[ "$(id -u)" = 0 ] || { echo "Run as root: sudo bash wings-backup-install.sh"; exit 1; }
+BRAND="Created & Developed by lord_diablo"
+
+# ---------------- DIABLO ANIMATION LIBRARY (logo intro + live progress panel) ----------------
+# Installed once, used by this installer and by the wingsbackup tool.
+mkdir -p /usr/local/lib
+cat > /usr/local/lib/diablo-loader.sh.new <<'EOF_LIB'
+#!/usr/bin/env bash
+# =====================================================================
+#  DIABLO LOADER library - logo intro + live progress panel
+#  Created & Developed by lord_diablo
+#  Used by: wingsbackup (sourced). Demo: bash /usr/local/lib/diablo-loader.sh
+# =====================================================================
+BRAND="${BRAND:-Created & Developed by lord_diablo}"
+
+# ---------------- helpers ----------------
+# hb VAR BYTES -> "4.53 GB" / "12.00 MB" / "800.00 KB" / "12 B"
+hb() {
+  local b=${2:-0}
+  if   ((b >= 1073741824)); then printf -v "$1" '%d.%02d GB' $((b / 1073741824)) $((b % 1073741824 * 100 / 1073741824))
+  elif ((b >= 1048576));    then printf -v "$1" '%d.%02d MB' $((b / 1048576)) $((b % 1048576 * 100 / 1048576))
+  elif ((b >= 1024));       then printf -v "$1" '%d.%02d KB' $((b / 1024)) $((b % 1024 * 100 / 1024))
+  else printf -v "$1" '%d B' "$b"; fi
 }
-loading "Starting Wings Backup installer"
+# ht VAR SECONDS -> "1h 02m 03s" / "04m 12s" / "12s" (negative = unknown)
+ht() {
+  local s=${2:-0}
+  if   ((s < 0));     then printf -v "$1" 'calculating...'
+  elif ((s >= 3600)); then printf -v "$1" '%dh %02dm %02ds' $((s / 3600)) $((s % 3600 / 60)) $((s % 60))
+  elif ((s >= 60));   then printf -v "$1" '%02dm %02ds' $((s / 60)) $((s % 60))
+  else printf -v "$1" '%ds' "$s"; fi
+}
+_now() { NOW=${EPOCHREALTIME/[.,]/}; }        # microseconds
+# _probe MODE PID -> sets CUR (bytes done so far)
+#   io = bytes the process has read | file:/p = size of a growing file
+#   dir:/p = size of a growing folder | fd:N = read position of this shell's fd N
+_probe() {
+  local v=""
+  case "$1" in
+    io)     v="$(awk '/^rchar:/{print $2}' "/proc/$2/io" 2>/dev/null)" ;;
+    file:*) v="$(stat -c%s "${1#file:}" 2>/dev/null)" ;;
+    dir:*)  v="$(du -sb "${1#dir:}" 2>/dev/null | cut -f1)" ;;
+    fd:*)   v="$(awk '/^pos:/{print $2}' "/proc/$$/fdinfo/${1#fd:}" 2>/dev/null)" ;;
+  esac
+  [[ "$v" =~ ^[0-9]+$ ]] && CUR=$v
+  return 0
+}
+
+# ---------------- small spinner (fixed 3 seconds) ----------------
+loading() {
+  local msg="${1:-Loading}" i
+  local -a sp=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+  local -a dots=("   " ".  " ".. " "...")
+  if [[ ! -t 1 ]]; then echo "$msg ...  [$BRAND]"; return 0; fi
+  printf '\033[?25l'
+  for ((i = 0; i < 30; i++)); do
+    printf '\r  \033[1;38;5;%sm%s\033[0m  %s%s \033[2m-  %s\033[0m ' $((196 + (i % 6) * 5)) "${sp[i % 10]}" "$msg" "${dots[i % 4]}" "$BRAND"
+    sleep 0.1
+  done
+  printf '\r\033[K\033[?25h'; echo -e "  \033[32m✔\033[0m $msg - $BRAND"
+}
+
+type_line() {
+  local c="$1" s="$2" i
+  printf '  \033[1;38;5;%sm' "$c"
+  for ((i = 0; i < ${#s}; i++)); do printf '%s' "${s:i:1}"; sleep 0.02; done
+  printf '\033[0m\n'
+}
+
+logo_paint() {
+  local up=$(( $3 - $1 ))
+  printf '\033[%dA\r\033[1;38;5;%sm  %s\033[0m\033[K\033[%dB\r' "$up" "$2" "$4" "$up"
+}
+
+# ---------------- BIG LOGO INTRO ----------------
+big_loading() {
+  local msg="${1:-Loading}" i r pass n w=50 pct t bar stage line H
+  local -a art=(
+'██████╗ ██╗ █████╗ ██████╗ ██╗      ██████╗ '
+'██╔══██╗██║██╔══██╗██╔══██╗██║     ██╔═══██╗'
+'██║  ██║██║███████║██████╔╝██║     ██║   ██║'
+'██║  ██║██║██╔══██║██╔══██╗██║     ██║   ██║'
+'██████╔╝██║██║  ██║██████╔╝███████╗╚██████╔╝'
+'╚═════╝ ╚═╝╚═╝  ╚═╝╚═════╝ ╚══════╝ ╚═════╝ '
+  )
+  local -a fire=(220 214 208 202 196 160)
+  local -a barcol=(160 196 202 208 214 220 226)
+  local -a spins=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+  local -a stages=("Igniting the flames" "Checking system" "Checking Wings" "Preparing tools" "Almost ready")
+  H=${#art[@]}
+  printf -v line '%*s' 44 ''; line="${line// /═}"
+  echo ""
+  if [[ ! -t 1 ]]; then
+    printf '  %s\n' "${art[@]}"; echo "  WINGS BACKUP & SETUP TOOL - $BRAND"; echo "  $msg ..."; return 0
+  fi
+  trap 'printf "\033[?25h\n"; exit 130' INT
+  printf '\033[?25l'
+  for ((r = 0; r < H; r++)); do printf '\033[38;5;52m  %s\033[0m\n' "${art[r]}"; sleep 0.12; done
+  for ((r = H - 1; r >= 0; r--)); do logo_paint "$r" "${fire[r]}" "$H" "${art[r]}"; sleep 0.12; done
+  for pass in 1 2; do
+    for ((r = 0; r < H; r++)); do
+      logo_paint "$r" 231 "$H" "${art[r]}"; sleep 0.05
+      logo_paint "$r" "${fire[r]}" "$H" "${art[r]}"
+    done
+  done
+  printf '\033[38;5;196m  %s\033[0m\n' "$line"
+  type_line 255 "W I N G S   B A C K U P   &   S E T U P   T O O L"
+  type_line 214 "$BRAND"
+  printf '\033[38;5;196m  %s\033[0m\n\n' "$line"
+  for ((n = 0; n <= w; n++)); do
+    pct=$((n * 100 / w))
+    # status text by percent - "Almost ready" only appears above 90%, together with the percentage
+    if   ((pct > 90)); then stage="${stages[4]} - ${pct}%"
+    elif ((pct >= 65)); then stage="${stages[3]}"
+    elif ((pct >= 45)); then stage="${stages[2]}"
+    elif ((pct >= 20)); then stage="${stages[1]}"
+    else stage="${stages[0]}"; fi
+    bar=""
+    for ((i = 0; i < w; i++)); do
+      if ((i < n)); then printf -v t '\033[38;5;%sm█' "${barcol[$((i * ${#barcol[@]} / w))]}"; bar+="$t"
+      else bar+=$'\033[38;5;238m░'; fi
+    done
+    printf '\r  \033[38;5;208m%s\033[0m %s\033[0m \033[1m%3d%%\033[0m  \033[2m%-20s\033[0m' "${spins[n % 10]}" "$bar" "$pct" "$stage"
+    sleep 0.07
+  done
+  printf '\r\033[K  \033[1;32m✔ %s - ready!\033[0m\n\n' "$msg"
+  printf '\033[?25h'; trap - INT
+}
+
+# ---------------- LIVE PROGRESS PANEL ----------------
+# progress_monitor PID TOTAL_BYTES LABEL PROBE [OK_MAX_EXIT_CODE]
+#   PID   = background job started with & in THIS shell (the function waits for it)
+#   TOTAL = total bytes (0 = unknown -> bouncing fire bar)
+#   PROBE = io | file:/path | dir:/path | fd:N | none
+#   probe none => compact 3-line fire spinner with elapsed time (for jobs with no size)
+# Drawn on stderr. In a service / no terminal it writes a plain line to the log every 10 s.
+# Returns the exit code of PID.
+progress_monitor() {
+  local pid=$1 total=${2:-0} label=${3:-Working} probe=${4:-none} okmax=${5:-0}
+  local w=44 N=9 frame=0 CUR=0 lastB=0 speed=0 inst=0 alive=1 rc=0 dt NOW=0 ok=0
+  local start lastS lastPrint tty=0 compact=0 tick=0.1 nb pos per
+  local i j k c h p10=0 filled=0 left=0 eta=-1 avg el buf bar em1 em2 lab gr mx line
+  local SP="" AV="" D="" T="" L="" E="" EL="" ETXT=""
+  local -a hist=()
+  local -a barcol=(52 88 124 160 196 202 208 214 220 226 220 214 208 202 196 160 124 88)
+  local -a emch=(' ' ' ' '.' ':' '*' '^' '*')
+  local -a emc=(0 0 124 160 196 208 226)
+  local -a spk=(▁ ▂ ▃ ▄ ▅ ▆ ▇ █)
+  local -a spc=(238 124 160 196 202 208 214 226)
+  local -a spins=(⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏)
+  nb=${#barcol[@]}
+  [[ -t 2 ]] && tty=1
+  ((tty)) || tick=1
+  if [[ "$probe" == none ]]; then compact=1; N=3; fi
+  label="${label:0:50}"
+  _now; start=$NOW; lastS=$NOW; lastPrint=$NOW
+  if ((tty)); then
+    printf '\033[?25l' >&2
+    for ((i = 0; i < N; i++)); do echo >&2; done
+    trap 'kill "$pid" 2>/dev/null; printf "\033[?25h\n" >&2; exit 130' INT
+  fi
+  while :; do
+    kill -0 "$pid" 2>/dev/null || alive=0
+    _now
+    if ((alive)); then
+      if ((NOW - lastS >= 500000)); then
+        _probe "$probe" "$pid"
+        dt=$((NOW - lastS)); ((dt < 1)) && dt=1
+        inst=$(( (CUR - lastB) * 1000000 / dt )); ((inst < 0)) && inst=0
+        if ((speed == 0)); then speed=$inst; else speed=$(( (speed * 7 + inst * 3) / 10 )); fi
+        lastB=$CUR; lastS=$NOW
+        hist+=("$speed"); ((${#hist[@]} > 40)) && hist=("${hist[@]:1}")
+      fi
+    else
+      wait "$pid" 2>/dev/null; rc=$?
+      ((rc <= okmax)) && ok=1
+      ((ok && total > 0)) && CUR=$total
+    fi
+    el=$(( (NOW - start) / 1000000 )); avg=$(( CUR * 1000000 / (NOW - start + 1) ))
+    if ((total > 0)); then
+      ((CUR > total)) && CUR=$total
+      p10=$((CUR * 1000 / total)); filled=$((p10 * w / 1000)); left=$((total - CUR))
+      if ((speed > 0)); then eta=$((left / speed)); else eta=-1; fi
+    fi
+    hb SP "$speed"; hb AV "$avg"; hb D "$CUR"; ht EL "$el"
+    if ((total > 0)); then hb T "$total"; hb L "$left"; ht E "$eta"; printf -v ETXT '%d.%d%%' $((p10 / 10)) $((p10 % 10)); fi
+
+    # ---- plain log line (service / no terminal / log file) ----
+    if ((NOW - lastPrint >= 10000000 || !alive)) && { ((!tty)) || [[ -n "${PM_LOGFILE:-}" ]]; }; then
+      if ((total > 0)); then line="$label: $ETXT ($D / $T) speed $SP/s ETA $E"
+      else line="$label: $D done, speed $SP/s, elapsed $EL"; fi
+      if [[ -n "${PM_LOGFILE:-}" ]]; then echo "[$(date '+%F %T')] $line" >> "$PM_LOGFILE"
+      elif ((!tty)); then echo "$line" >&2; fi
+      lastPrint=$NOW
+    fi
+
+    if ((tty)); then
+      # ---- title with a white shine sweeping over the label ----
+      lab=""; pos=$(( frame % (${#label} + 10) - 5 ))
+      for ((i = 0; i < ${#label}; i++)); do
+        if ((i >= pos && i < pos + 3)); then lab+=$'\033[1;38;5;231m'"${label:i:1}"
+        else lab+=$'\033[1;38;5;214m'"${label:i:1}"; fi
+      done
+      # ---- flowing fire bar ----
+      bar=""
+      if ((total > 0)); then
+        for ((i = 0; i < w; i++)); do
+          if ((i < filled)); then
+            if ((i == filled - 1 && alive)); then c=$(( frame % 2 ? 231 : 226 )); bar+=$'\033[1;38;5;'"$c"$'m▓'
+            else c=${barcol[(i + frame) % nb]}; bar+=$'\033[38;5;'"$c"$'m█'; fi
+          else bar+=$'\033[38;5;238m░'; fi
+        done
+      else
+        per=$((2 * (w - 6))); pos=$((frame % per)); ((pos > w - 6)) && pos=$((per - pos))
+        for ((i = 0; i < w; i++)); do
+          if ((i >= pos && i < pos + 6)); then c=${barcol[(i + frame) % nb]}; bar+=$'\033[38;5;'"$c"$'m█'
+          else bar+=$'\033[38;5;238m░'; fi
+        done
+      fi
+      # ---- two rows of rising embers ----
+      em1=""; em2=""
+      for ((i = 0; i < w; i++)); do
+        h=$(( (i * 37 + frame * 11 + (i * frame) % 13) % 7 ))
+        if ((emc[h] == 0)); then em1+=' '; else em1+=$'\033[38;5;'"${emc[h]}"'m'"${emch[h]}"; fi
+        h=$(( (i * 53 + frame * 7 + (i * frame) % 11 + 3) % 7 ))
+        if ((emc[h] == 0)); then em2+=' '; else em2+=$'\033[38;5;'"${emc[h]}"'m'"${emch[h]}"; fi
+      done
+      buf=$'\033['"$N"$'A'
+      buf+=$'\r\033[K  \033[1;38;5;'"${barcol[frame % nb]}"'m'"${spins[frame % 10]}"$'\033[0m '"$lab"$'\033[0m'
+      if ((compact)); then buf+=$'  \033[2m'"$EL"$'\033[0m'; fi
+      buf+=$'\n\r\033[K  '"$bar"$'\033[0m'
+      if ((total > 0)); then buf+=$'  \033[1;97m'"$ETXT"$'\033[0m'; fi
+      buf+=$'\n'
+      if ((compact)); then
+        buf+=$'\r\033[K  '"$em1"$'\033[0m\n'
+      else
+        # ---- speed sparkline ----
+        gr=""; mx=1
+        for k in "${hist[@]}"; do ((k > mx)) && mx=$k; done
+        for k in "${hist[@]}"; do j=$((k * 7 / mx)); gr+=$'\033[38;5;'"${spc[j]}"'m'"${spk[j]}"; done
+        if ((total > 0)); then
+          buf+=$'\r\033[K  \033[38;5;214mDone  \033[0m: '"$D / $T"$'\n'
+          buf+=$'\r\033[K  \033[38;5;214mLeft  \033[0m: '"$L"$'\n'
+          buf+=$'\r\033[K  \033[38;5;214mSpeed \033[0m: '"$SP/s  (avg $AV/s)"$'\n'
+          buf+=$'\r\033[K  \033[38;5;214mTime  \033[0m: ETA '"$E  |  elapsed $EL"$'\n'
+        else
+          buf+=$'\r\033[K  \033[38;5;214mDone  \033[0m: '"$D (total size unknown)"$'\n'
+          buf+=$'\r\033[K  \033[38;5;214mLeft  \033[0m: -\n'
+          buf+=$'\r\033[K  \033[38;5;214mSpeed \033[0m: '"$SP/s  (avg $AV/s)"$'\n'
+          buf+=$'\r\033[K  \033[38;5;214mTime  \033[0m: elapsed '"$EL"$'\n'
+        fi
+        buf+=$'\r\033[K  \033[38;5;214mGraph \033[0m: '"$gr"$'\033[0m\n'
+        buf+=$'\r\033[K  '"$em1"$'\033[0m\n'
+        buf+=$'\r\033[K  '"$em2"$'\033[0m\n'
+      fi
+      printf '%s' "$buf" >&2
+    fi
+    ((alive)) || break
+    frame=$((frame + 1)); sleep "$tick"
+  done
+  if ((tty)); then printf '\033[?25h' >&2; trap - INT; fi
+  hb D "$CUR"; ht EL "$el"; hb AV "$avg"
+  if ((ok)); then
+    printf '  \033[1;32m✔ %s - finished: %s in %s (avg %s/s)\033[0m\n' "$label" "$D" "$EL" "$AV" >&2
+    [[ -n "${PM_LOGFILE:-}" ]] && echo "[$(date '+%F %T')] $label: finished, $D in $EL" >> "$PM_LOGFILE"
+  else
+    printf '  \033[1;31m✘ %s - FAILED (exit code %s)\033[0m\n' "$label" "$rc" >&2
+    [[ -n "${PM_LOGFILE:-}" ]] && echo "[$(date '+%F %T')] $label: FAILED (exit code $rc)" >> "$PM_LOGFILE"
+  fi
+  return $rc
+}
+
+# run_spin "Label" command args...   -> runs the command (output goes to the log) with the fire spinner
+run_spin() {
+  local label="$1" pid rc; shift
+  "$@" >> "${DL_CMDLOG:-/var/log/wings-backup.log}" 2>&1 < /dev/null &
+  pid=$!
+  progress_monitor "$pid" 0 "$label" none; rc=$?
+  return $rc
+}
+
+# download_tracked URL DEST -> curl download with size / % / speed / ETA
+download_tracked() {
+  local url="$1" dest="$2" size pid
+  size="$(curl -sIL -A 'Mozilla/5.0' "$url" 2>/dev/null | tr -d '\r' | awk 'tolower($1)=="content-length:"{s=$2} END{print s+0}')"
+  curl -fsSL -A 'Mozilla/5.0' -o "$dest" "$url" &
+  pid=$!
+  progress_monitor "$pid" "${size:-0}" "Downloading $(basename "$dest")" "file:$dest"
+}
+
+# demo: bash diablo-loader.sh
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  big_loading "Diablo loader demo"
+  f="$(mktemp)"
+  ( for _ in $(seq 1 120); do head -c 4194304 /dev/zero >> "$f"; sleep 0.1; done ) &
+  progress_monitor $! $((120 * 4194304)) "Demo upload (simulated)" "file:$f"
+  rm -f "$f"
+  sleep 4 &
+  progress_monitor $! 0 "Working (no size)" none
+fi
+EOF_LIB
+if bash -n /usr/local/lib/diablo-loader.sh.new; then
+  mv -f /usr/local/lib/diablo-loader.sh.new /usr/local/lib/diablo-loader.sh
+else
+  echo "Animation library is broken - installer stopped."; exit 1
+fi
+# shellcheck disable=SC1091
+source /usr/local/lib/diablo-loader.sh
+touch /var/log/wings-backup.log; DL_CMDLOG=/var/log/wings-backup.log
+
+big_loading "Starting Wings Backup installer"
+
+# ===== First detect whether auto backup is already running; if it is, stop it completely =====
 WAS_ON=0
 LOOP_RE='^(/usr/bin/)?bash /usr/local/bin/wings-backup\.sh loop$'
 tree_pids() { local c; echo "$1"; for c in $(pgrep -P "$1" 2>/dev/null); do tree_pids "$c"; done; }
@@ -31,25 +340,27 @@ fi
 rm -f /run/wings-backup.pid /run/wings-backup.loop.lock /etc/wings-backup.conf
 sed -i '/^NEXT=/d;/^RUNNING=/d' /var/lib/wings-backup.state 2>/dev/null || true   # clear the timer: pressing ON later starts a fresh timer
 [ "$WAS_ON" = 1 ] && echo "Old auto backup stopped." || echo "Auto backup was not running."
-for c in curl python3 zstd; do command -v "$c" >/dev/null 2>&1 || { apt-get update && apt-get install -y "$c"; }; done
+for c in curl python3 zstd; do
+  command -v "$c" >/dev/null 2>&1 || run_spin "Installing $c" bash -c "apt-get update && apt-get install -y $c"
+done
 
-cat > /usr/local/bin/wings-backup.sh.new <<'EOF'
+cat > /usr/local/bin/wings-backup.sh.new <<'EOF_TOOL'
 #!/usr/bin/env bash
 set -uo pipefail
 
 # ====== SETTINGS ======
-# The Discord webhook and the Gofile API token are asked for when you run the installer.
+# The Discord webhook and the Gofile API token are asked when you turn Auto Backup ON (menu 1).
 # Channel Settings -> Integrations -> Webhooks -> New Webhook -> Copy Webhook URL
-DISCORD_WEBHOOK_URL=""   # asked when you run the installer (saved: /etc/wings-backup.webhook)
+DISCORD_WEBHOOK_URL=""   # saved in /etc/wings-backup.webhook
 # If the channel is a thread/forum post, put its ID here, otherwise leave it empty
 DISCORD_THREAD_ID=""
-GOFILE_TOKEN=""   # asked when you run the installer (saved: /etc/wings-backup.gofile)
+GOFILE_TOKEN=""          # saved in /etc/wings-backup.gofile
 INTERVAL="${WB_INTERVAL:-}"                 # empty = the value chosen in the menu (saved) or the default 15 min
 GOFILE_UPLOAD_URL="${WB_GOFILE_UPLOAD_URL:-https://upload.gofile.io/uploadfile}"
 BACKUP_DIR="/var/backups/wings-backup"     # only archive files are created here
 BACKUP_PATHS="/etc/pterodactyl /var/lib/pterodactyl /usr/local/bin/wings /etc/systemd/system/wings.service"
 # ================================================
-BRAND="Created by lord_diablo"
+BRAND="Created & Developed by lord_diablo"
 WEBHOOK_FILE="/etc/wings-backup.webhook"
 [[ -s "$WEBHOOK_FILE" ]] && DISCORD_WEBHOOK_URL="$(head -n1 "$WEBHOOK_FILE" | tr -d '\r\n ')"
 GOFILE_FILE="/etc/wings-backup.gofile"
@@ -65,6 +376,13 @@ SELF="$(readlink -f "$0")"
 DATA_DIR="/var/lib/pterodactyl/volumes"
 
 mkdir -p "$BACKUP_DIR"; touch "$LOG_FILE"
+
+# Diablo animation + live progress library (logo, fire bar, % / size / speed / ETA)
+DL_LIB="/usr/local/lib/diablo-loader.sh"
+[[ -r "$DL_LIB" ]] || { echo "Missing $DL_LIB - run the installer again (sudo bash wings-backup-install.sh)"; exit 1; }
+PM_LOGFILE="$LOG_FILE"; DL_CMDLOG="$LOG_FILE"
+# shellcheck disable=SC1090
+source "$DL_LIB"
 
 log() {
   local line="[$(date '+%F %T')] $*"
@@ -101,14 +419,6 @@ discord_send() {
     -H "Content-Type: application/json" -d "$payload" "$url") || code=000
   if [[ "$code" == "200" || "$code" == "204" ]]; then log "Discord message sent"; return 0; fi
   log "Discord send FAILED (HTTP $code)"; return 1
-}
-
-# Short loading animation with the author tag (about 5 seconds; one plain line when there is no terminal)
-loading() {
-  local msg="${1:-Loading}" i frames='|/-\'
-  if [[ ! -t 1 ]]; then echo "$msg ...  [$BRAND]"; return 0; fi
-  for ((i = 0; i < 25; i++)); do printf '\r  %s  %s  -  %s ' "${frames:i%4:1}" "$msg" "$BRAND"; sleep 0.2; done
-  printf '\r\033[K'; echo "  $msg - $BRAND"
 }
 
 # ---------------- DISCORD WEBHOOK (register + verify first) ----------------
@@ -220,29 +530,43 @@ gofile_setup() {
   done
 }
 
-# Gofile upload: 3 tries, progress % in the log, the real error in the log
+# Asked when Auto Backup is turned ON (menu 1) and before a test backup (menu 9):
+# big loading animation, then the Discord webhook and the Gofile token (only if not saved yet).
+ensure_credentials() {
+  big_loading "Loading verification"
+  if [[ -n "$DISCORD_WEBHOOK_URL" && "$DISCORD_WEBHOOK_URL" != PASTE_* ]]; then
+    echo "✅ Discord webhook: saved (change it later with: w)"
+  else
+    if [[ ! -t 0 ]]; then echo "❌ Discord webhook is not set. Run: wingsbackup webhook"; return 1; fi
+    echo "Step 1/2 - Discord webhook verification"
+    webhook_setup || return 1
+  fi
+  if [[ -n "$GOFILE_TOKEN" ]]; then
+    echo "✅ Gofile API token: saved (change it later with: g)"
+  else
+    if [[ ! -t 0 ]]; then echo "❌ Gofile API token is not set. Run: wingsbackup gofile"; return 1; fi
+    echo "Step 2/2 - Gofile API token verification"
+    gofile_setup || return 1
+  fi
+  return 0
+}
+
+# Gofile upload: 3 tries, LIVE progress panel (% / size / speed / ETA), the real error in the log
 upload_gofile() {
-  local f="$1" resp link n tmp prog watcher
+  local f="$1" resp link n tmp prog pid rc total
   if [[ -z "$GOFILE_TOKEN" ]]; then log "Gofile API token is not set (run: wingsbackup gofile)"; return 1; fi
-  tmp="$(mktemp)"; prog="$(mktemp)"
+  tmp="$(mktemp)"; prog="$(mktemp)"; total="$(stat -c%s "$f" 2>/dev/null || echo 0)"
   for n in 1 2 3; do
     : > "$prog"; : > "$tmp"
-    (
-      local p
-      while sleep 10; do
-        p="$(tr '\r' '\n' < "$prog" 2>/dev/null | grep -o '[0-9]\{1,3\}\.[0-9]%' | tail -1)"
-        [[ -n "$p" ]] && log "Gofile upload progress: $p"
-      done
-    ) >/dev/null 9>&- &
-    watcher=$!
-    curl -S -# --connect-timeout 30 --speed-limit 1024 --speed-time 300 \
+    curl -sS --connect-timeout 30 --speed-limit 1024 --speed-time 300 \
       -H "Authorization: Bearer $GOFILE_TOKEN" \
-      -F "file=@$f" -o "$tmp" "$GOFILE_UPLOAD_URL" 2> "$prog"
-    kill "$watcher" 2>/dev/null; wait "$watcher" 2>/dev/null
+      -F "file=@$f" -o "$tmp" "$GOFILE_UPLOAD_URL" 2> "$prog" 9>&- &
+    pid=$!
+    progress_monitor "$pid" "$total" "Uploading to Gofile (try $n/3)" io; rc=$?
     resp="$(cat "$tmp")"
     link=$(printf '%s' "$resp" | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("status")=="ok"; print(d["data"]["downloadPage"])' 2>/dev/null)
-    if [[ -n "$link" ]]; then rm -f "$tmp" "$prog"; echo "$link"; return 0; fi
-    log "Gofile upload try $n failed: ${resp:0:200} $(tr '\r' '\n' < "$prog" | tail -c 200)"
+    if ((rc == 0)) && [[ -n "$link" ]]; then rm -f "$tmp" "$prog"; echo "$link"; return 0; fi
+    log "Gofile upload try $n failed: ${resp:0:200} $(tail -c 200 "$prog")"
     sleep 15
   done
   rm -f "$tmp" "$prog"
@@ -277,11 +601,29 @@ wings_check() {
 }
 
 # ---------------- BACKUP ----------------
+# Prints the size (bytes) the archive will read: given paths minus the excluded folders. Shows a fire spinner.
+measure_size() {
+  local tmp pid t n ex p
+  tmp="$(mktemp)"
+  ( du -sb "$@" 2>/dev/null | awk '{s+=$1} END{print s+0}' > "$tmp" ) 9>&- &
+  pid=$!
+  progress_monitor "$pid" 0 "Measuring Wings data size" none >&2
+  t="$(cat "$tmp" 2>/dev/null)"; rm -f "$tmp"; t="${t:-0}"
+  for ex in /var/lib/pterodactyl/backups /var/lib/pterodactyl/archives "$BACKUP_DIR"; do
+    [[ -d "$ex" ]] || continue
+    for p in "$@"; do
+      if [[ "$ex" == "$p"/* ]]; then n="$(du -sb "$ex" 2>/dev/null | cut -f1)"; t=$((t - ${n:-0})); break; fi
+    done
+  done
+  ((t < 0)) && t=0
+  echo "$t"
+}
+
 run_backup() {
   exec 9>"$LOCK_FILE"
   flock -n 9 || { log "A backup is already running, skipping"; return 2; }
 
-  local ts out ext paths=() p rc size link comp zwatch cnt
+  local ts out ext paths=() p rc size link comp cnt total tsz
   ts="$(date -u +%Y%m%d-%H%M%S)"
   cnt="$(state_get COUNT)"; cnt=$(( ${cnt:-0} + 1 ))   # the number of this backup
 
@@ -302,17 +644,16 @@ run_backup() {
   if command -v zstd >/dev/null 2>&1; then comp=(-I zstd); ext="tar.zst"; else comp=(-z); ext="tar.gz"; fi
   out="$BACKUP_DIR/${HOST}-wings-$ts.$ext"
   log "=== Backup #$cnt start -> $out ==="
-  log "Creating archive (compressing Wings files)..."
-  ( while sleep 15; do log "Creating archive... size so far $(du -h "$out" 2>/dev/null | awk '{print $1}')"; done ) >/dev/null 9>&- &
-  zwatch=$!
+  total="$(measure_size "${paths[@]}")"
+  hb tsz "${total:-0}"
+  log "Creating archive (compressing Wings files, about $tsz to read)..."
 
   tar "${comp[@]}" -cpf "$out" \
     --exclude="/var/lib/pterodactyl/backups" \
     --exclude="/var/lib/pterodactyl/archives" \
     --exclude="$BACKUP_DIR" \
-    "${paths[@]}" >> "$LOG_FILE" 2>&1
-  rc=$?
-  kill "$zwatch" 2>/dev/null; wait "$zwatch" 2>/dev/null
+    "${paths[@]}" >> "$LOG_FILE" 2>&1 9>&- &
+  progress_monitor $! "${total:-0}" "Compressing Wings files ($ext)" io 1; rc=$?
   if ((rc > 1)) || [[ ! -s "$out" ]]; then
     log "tar FAILED (rc=$rc)"; discord_send "❌ Wings backup failed on \`$HOST\` ($ts) — tar error, see log: $LOG_FILE"
     rm -f -- "$out"; flock -u 9; return 1
@@ -336,7 +677,7 @@ run_backup() {
 
   flock -u 9
   log "=== Backup #$cnt end ==="
-  [[ -n "$link" ]]
+  [[ -n "${link:-}" ]]
 }
 
 loop() {
@@ -507,11 +848,11 @@ setup_downloader() {
   mkdir -p "$GF_DIR"
   if ! "$GF_DIR/venv/bin/python" -c 'import requests' 2>/dev/null; then
     echo "Setting up the downloader (first time only)..."
-    if ! python3 -m venv --clear "$GF_DIR/venv" >> "$LOG_FILE" 2>&1; then
-      { apt-get update && apt-get install -y python3-venv; } >> "$LOG_FILE" 2>&1
-      python3 -m venv --clear "$GF_DIR/venv" >> "$LOG_FILE" 2>&1 || return 1
+    if ! run_spin "Creating Python environment" python3 -m venv --clear "$GF_DIR/venv"; then
+      run_spin "Installing python3-venv" bash -c 'apt-get update && apt-get install -y python3-venv'
+      run_spin "Creating Python environment" python3 -m venv --clear "$GF_DIR/venv" || return 1
     fi
-    "$GF_DIR/venv/bin/pip" install -q requests >> "$LOG_FILE" 2>&1 || return 1
+    run_spin "Installing downloader libraries" "$GF_DIR/venv/bin/pip" install -q requests || return 1
   fi
   if [[ ! -s "$GF_DIR/gofile-downloader.py" ]]; then
     curl -fsSL -o "$GF_DIR/gofile-downloader.py" "https://raw.githubusercontent.com/ltsdw/gofile-downloader/$GF_COMMIT/gofile-downloader.py" \
@@ -519,13 +860,29 @@ setup_downloader() {
   fi
 }
 
+# Best effort: asks Gofile how big the shared files are (so the panel can show % and ETA). Prints bytes or 0.
+gofile_total_size() {
+  local code="$1" tok="$GOFILE_TOKEN" r
+  if [[ -z "$tok" ]]; then
+    tok="$(curl -sS --max-time 15 -X POST https://api.gofile.io/accounts 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["token"])' 2>/dev/null)"
+  fi
+  [[ -n "$tok" ]] || { echo 0; return 0; }
+  r="$(curl -sS --max-time 20 -H "Authorization: Bearer $tok" "https://api.gofile.io/contents/$code?wt=4fd6sg89d7s6" 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get("status")=="ok"; c=d["data"].get("children",{}); print(sum(int(v.get("size",0)) for v in c.values() if v.get("type")=="file"))' 2>/dev/null)"
+  [[ "$r" =~ ^[0-9]+$ ]] && echo "$r" || echo 0
+}
+
 # $1 = gofile link, $2 = where to put the archive
 gofile_download() {
-  local code="${1%/}" dir found
+  local code="${1%/}" dir found pid total rc
   code="${code##*/}"; dir="$(dirname "$2")/gofile"
   setup_downloader || { echo "Downloader setup failed (log: $LOG_FILE)"; return 1; }
   mkdir -p "$dir"
-  GF_DOWNLOAD_DIR="$dir" "$GF_DIR/venv/bin/python" "$GF_DIR/gofile-downloader.py" "https://gofile.io/d/$code"
+  total="$(gofile_total_size "$code")"
+  GF_DOWNLOAD_DIR="$dir" "$GF_DIR/venv/bin/python" "$GF_DIR/gofile-downloader.py" "https://gofile.io/d/$code" >> "$LOG_FILE" 2>&1 < /dev/null 9>&- &
+  pid=$!
+  progress_monitor "$pid" "${total:-0}" "Downloading backup from Gofile" "dir:$dir"; rc=$?
+  ((rc == 0)) || { echo "Downloader error. Last log lines:"; tail -n 6 "$LOG_FILE"; return 1; }
   found="$(find "$dir/$code" -type f \( -name '*.tar.zst' -o -name '*.tar.gz' \) -printf '%f\t%p\n' 2>/dev/null | sort | tail -1 | cut -f2)"
   [[ -n "$found" ]] || return 1
   mv -f "$found" "$2"; rm -rf "$dir"
@@ -543,6 +900,8 @@ show_targets() {
 
 valid_archive() { [[ -s "$1" ]] && [[ "$(stat -c%s "$1")" -gt 1024 ]] && tar -tf "$1" >/dev/null 2>&1; }
 
+install_docker() { run_spin "Installing Docker" bash -c 'curl -fsSL https://get.docker.com | sh'; }
+
 restore_wings() {
   local src="$1" tmp="/root/wings-restore" f url tok res code alt ans port
   mkdir -p "$tmp"; f="$tmp/wings-backup.archive"; rm -f "$f"
@@ -550,7 +909,7 @@ restore_wings() {
   if [[ -f "$src" ]]; then
     cp -f "$src" "$f"
   elif [[ "$src" =~ ^https?:// && ! "$src" =~ gofile\.io/d/ ]]; then
-    curl -fL -A "Mozilla/5.0" --progress-bar -o "$f" "$src" || { echo "Download failed."; rm -f "$f"; return 1; }
+    download_tracked "$src" "$f" || { echo "Download failed."; rm -f "$f"; return 1; }
   else
     echo "[1/7] Setting up download from the Gofile link..."
     echo "[2/7] Downloading the latest backup..."
@@ -558,7 +917,7 @@ restore_wings() {
       echo "Download from Gofile failed."
       read -r -p "Enter a direct .tar.zst/.tar.gz URL or a local file path (empty = cancel): " alt
       [[ -z "$alt" ]] && return 1
-      if [[ -f "$alt" ]]; then cp -f "$alt" "$f"; else curl -fL -A "Mozilla/5.0" --progress-bar -o "$f" "$alt" || { rm -f "$f"; return 1; }; fi
+      if [[ -f "$alt" ]]; then cp -f "$alt" "$f"; else download_tracked "$alt" "$f" || { rm -f "$f"; return 1; }; fi
     fi
   fi
 
@@ -577,16 +936,14 @@ restore_wings() {
   [[ -d /etc/pterodactyl ]] && tar -czf "/root/wings-pre-restore-$(date +%s).tar.gz" /etc/pterodactyl 2>/dev/null
 
   echo "[4/7] Extracting the Wings files to their original places..."
-  local comp=(-I zstd) total pw xrc
+  local comp=(-I zstd) total xrc
   [[ "$(head -c2 "$f" | od -An -tx1 | tr -d ' ')" == "1f8b" ]] && comp=(-z)
   total="$(stat -c%s "$f")"
   exec 8<"$f"
-  ( while sleep 1; do pos="$(awk '/^pos:/{print $2}' /proc/$$/fdinfo/8)"; printf '\rExtract: %s%%' $((pos * 100 / total)); done ) &
-  pw=$!
-  tar "${comp[@]}" -xpf - -C / <&8; xrc=$?
-  kill "$pw" 2>/dev/null; wait "$pw" 2>/dev/null; exec 8<&-
+  tar "${comp[@]}" -xpf - -C / <&8 9>&- &
+  progress_monitor $! "$total" "Extracting Wings files" fd:8; xrc=$?
+  exec 8<&-
   ((xrc == 0)) || { echo ""; echo "Extract failed."; flock -u 9; return 1; }
-  printf '\rExtract: 100%%\n'
   rm -f "$f"; rmdir "$tmp" 2>/dev/null
   echo "Archive file deleted (Wings files are in place)."
 
@@ -594,7 +951,7 @@ restore_wings() {
   echo "[5/7] Docker check..."
   if ! command -v docker >/dev/null 2>&1; then
     echo "Docker not found, installing..."
-    curl -fsSL https://get.docker.com | sh >> "$LOG_FILE" 2>&1 || { echo "Docker install failed (log: $LOG_FILE)"; return 1; }
+    install_docker || { echo "Docker install failed (log: $LOG_FILE)"; return 1; }
   fi
   systemctl enable --now docker >/dev/null 2>&1 || true
 
@@ -625,7 +982,7 @@ restore_wings() {
   echo ""
   read -r -p "Start auto backup now? (yes/no): " ans
   case "${ans,,}" in
-    y|yes) ask_interval || true; start_auto ;;
+    y|yes) ensure_credentials && { ask_interval || true; start_auto; } ;;
     *) echo "OK, auto backup not started. Later: wingsbackup auto" ;;
   esac
 }
@@ -635,7 +992,7 @@ ensure_wings_bin() {
   [[ -x /usr/local/bin/wings ]] && return 0
   local arch; [[ "$(uname -m)" == "x86_64" ]] && arch="amd64" || arch="arm64"
   echo "Wings binary not found, downloading..."
-  curl -fL -o /usr/local/bin/wings "https://github.com/pterodactyl/wings/releases/latest/download/wings_linux_$arch" || { echo "Wings download failed"; rm -f /usr/local/bin/wings; return 1; }
+  download_tracked "https://github.com/pterodactyl/wings/releases/latest/download/wings_linux_$arch" /usr/local/bin/wings || { echo "Wings download failed"; rm -f /usr/local/bin/wings; return 1; }
   chmod u+x /usr/local/bin/wings
 }
 
@@ -652,10 +1009,10 @@ PartOf=docker.service
 [Service]
 User=root
 WorkingDirectory=/etc/pterodactyl
-LimitNOFILE=4096
+LimitNOFILE=4096000
 PIDFile=/var/run/wings/daemon.pid
 ExecStart=/usr/local/bin/wings
-Restart=on-failure
+Restart=always
 StartLimitInterval=180
 StartLimitBurst=30
 RestartSec=5s
@@ -684,7 +1041,7 @@ wings_up() {
   ensure_wings_bin || return 1
   if ! command -v docker >/dev/null 2>&1; then
     echo "Docker not found, installing..."
-    curl -fsSL https://get.docker.com | sh >> "$LOG_FILE" 2>&1 || { echo "❌ Docker install faileded (log: $LOG_FILE)"; return 1; }
+    install_docker || { echo "❌ Docker install failed (log: $LOG_FILE)"; return 1; }
   fi
   if have_systemd; then
     systemctl enable --now docker >/dev/null 2>&1 || true
@@ -747,8 +1104,8 @@ cert_check() {
       openssl x509 -in "$cert" -noout -ext subjectAltName 2>/dev/null | sed 's/^/   /'
       if openssl x509 -in "$cert" -noout -checkend 0 >/dev/null 2>&1; then
         if openssl x509 -in "$cert" -noout -checkend 604800 >/dev/null 2>&1; then echo "✅ Certificate is valid (more than 7 days left)."
-        else echo "⚠️  Certificate expires within 7 days - replace it (Remove this, then Connect new)."; fi
-      else echo "❌ Certificate has EXPIRED - remove it and connect a new one."; fi
+        else echo "⚠️  Certificate expires within 7 days - renew it (menu c)."; fi
+      else echo "❌ Certificate has EXPIRED - get a new one (menu c)."; fi
       a="$(openssl x509 -in "$cert" -noout -pubkey 2>/dev/null | openssl md5 2>/dev/null)"
       b="$(openssl pkey -in "$key" -pubout 2>/dev/null | openssl md5 2>/dev/null)"
       if [[ -n "$a" && "$a" == "$b" ]]; then echo "✅ Key matches the certificate."
@@ -816,6 +1173,7 @@ cert_wipe() {
   local f
   for f in "$@"; do
     [[ -n "$f" && "$f" != "/" ]] || continue
+    case "$f" in /etc/letsencrypt/*) continue ;; esac     # never delete Let's Encrypt files (certbot owns them)
     if [[ -L "$f" ]]; then rm -f -- "$f"; else shred -u -- "$f" 2>/dev/null || rm -f -- "$f"; fi
   done
   if [[ -d "$CERT_DIR" ]]; then
@@ -830,20 +1188,21 @@ cert_remove() {
   cert_state; oc="$CERT_PATH"; ok="$CERT_KEY"
   bak="/root/wings-cert-old-$(date +%s)"
   echo ""
-  echo "This will PERMANENTLY REMOVE the certificate connected to Wings:"
+  echo "This will REMOVE the certificate connected to Wings:"
   echo "  - delete file: $oc"
   [[ -n "$ok" ]] && echo "  - delete file: $ok"
   echo "  - any other .pem/.crt/.key files inside $CERT_DIR are deleted too"
   echo "  - Wings config: api.ssl.enabled -> false (a copy of config.yml is saved first)"
-  read -r -p "Type 'yes' to delete permanently: " ans
+  echo "  (Let's Encrypt files in /etc/letsencrypt are never deleted, only disconnected from Wings)"
+  read -r -p "Type 'yes' to continue: " ans
   [[ "$ans" == "yes" ]] || { echo "Cancelled. Nothing was deleted."; return 1; }
   mkdir -p "$bak"; chmod 700 "$bak"; cp -p "$cfg" "$bak/config.yml"
   echo "Config copy saved: $bak/config.yml"
   echo "Deleting certificate files..."
   for try in 1 2 3; do
     cert_wipe "$oc" "$ok"; left=0
-    [[ -e "$oc" || -L "$oc" ]] && left=1
-    [[ -n "$ok" && ( -e "$ok" || -L "$ok" ) ]] && left=1
+    case "$oc" in /etc/letsencrypt/*) ;; *) [[ -e "$oc" || -L "$oc" ]] && left=1 ;; esac
+    case "$ok" in /etc/letsencrypt/*) ;; *) [[ -n "$ok" && ( -e "$ok" || -L "$ok" ) ]] && left=1 ;; esac
     ((left == 0)) && break
     echo "Check: files are still there (try $try/3) -> deleting again..."
   done
@@ -852,7 +1211,7 @@ cert_remove() {
     echo "❌ Could not delete the files (permissions or immutable flag? try: chattr -i). config.yml was NOT changed - fix it and try again."
     return 1
   fi
-  echo "✅ Deleted: $oc"; [[ -n "$ok" ]] && echo "✅ Deleted: $ok"
+  echo "✅ Removed/disconnected: $oc"; [[ -n "$ok" ]] && echo "✅ Removed/disconnected: $ok"
   if cfg_set_ssl false "" ""; then
     cert_state
     if [[ -z "$CERT_PATH" ]]; then echo "✅ Wings config: no certificate connected."
@@ -877,7 +1236,7 @@ cert_remove() {
   else
     echo "ℹ️  Wings is not running, nothing to restart."
   fi
-  echo "✅ Certificate removed permanently. Going back..."
+  echo "✅ Certificate removed. Going back..."
   return 0
 }
 
@@ -918,8 +1277,10 @@ cert_connect() {
   echo "How do you want to connect a new certificate?"
   echo "  1) Create a new self-signed certificate (enter IP or domain)"
   echo "  2) Paste my own certificate + key (nano)"
+  echo "  3) Get a real Let's Encrypt certificate for my domain (automatic)"
   echo "  0) Cancel"
   read -r -p "Choose a number: " m || return 1
+  if [[ "$m" == "3" ]]; then cert_auto; return $?; fi
   [[ "$m" == "1" || "$m" == "2" ]] || { echo "Cancelled. Nothing changed."; return 1; }
   mkdir -p "$CERT_DIR"; chmod 700 "$CERT_DIR"
   tc="$CERT_DIR/.new-cert.pem"; tk="$CERT_DIR/.new-key.pem"; rm -f "$tc" "$tk"
@@ -961,7 +1322,7 @@ cert_connect() {
     echo "❌ Check failed: config.yml does not point to the new certificate."; return 1
   fi
   echo "⚠️  In the Panel the node FQDN/IP must match this certificate and 'Communicate Over SSL' must be ON."
-  echo "   A self-signed certificate is not trusted by the Panel by default (use a domain + Let's Encrypt if verify fails)."
+  echo "   A self-signed certificate is not trusted by browsers (use a domain + Let's Encrypt: menu c)."
   read -r -p "Restart Wings now and test the connection? (yes/no): " ans
   case "${ans,,}" in
     y|yes) echo "Restarting Wings..."; wings_restart_quiet && cert_link_test ;;
@@ -982,13 +1343,15 @@ cert_menu() {
       echo "-----------------------------------------"
       echo "  1) Remove this certificate"
       echo "  2) Verify certificate (full check)"
+      echo "  3) Get a new Let's Encrypt certificate (automatic)"
       echo "  0) Back"
       read -r -p "Choose a number: " c2 || return 0
       case "$c2" in
         1) cert_remove ;;
         2) cert_check ;;
+        3) cert_auto ;;
         0) return 0 ;;
-        *) echo "Wrong number, choose 0-2." ;;
+        *) echo "Wrong choice, choose 0-3." ;;
       esac
     else
       echo "STATUS: No connection - no certificate is connected to Wings."
@@ -1000,7 +1363,7 @@ cert_menu() {
       case "$c2" in
         1) cert_connect ;;
         0) return 0 ;;
-        *) echo "Wrong number, choose 0-1." ;;
+        *) echo "Wrong choice, choose 0-1." ;;
       esac
     fi
   done
@@ -1070,12 +1433,141 @@ CFGEOF
   echo "Config saved. Now press 4 (Wings UP) in the menu."
 }
 
+# ---------------- FULL AUTO SETUP / AUTO CERTIFICATE / FIREWALL ----------------
+SETUP_ISSUES=""
+note_issue() { SETUP_ISSUES="${SETUP_ISSUES}  - $1"$'\n'; }
+
+# apt install with automatic fixing (dpkg lock wait, broken packages, update + retry) - shows the fire spinner
+apt_fix_install() {
+  local i
+  export DEBIAN_FRONTEND=noninteractive
+  for i in $(seq 1 30); do fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 || break; sleep 2; done
+  run_spin "Installing: $*" apt-get install -y "$@" && return 0
+  echo "   apt failed -> trying to fix it automatically..."
+  run_spin "Repairing packages" bash -c 'dpkg --configure -a; apt-get -f install -y'
+  run_spin "Updating package lists" apt-get update
+  run_spin "Installing again: $*" apt-get install -y "$@" && return 0
+  echo "❌ apt install $* failed. Last log lines:"; tail -n 8 "$LOG_FILE"
+  return 1
+}
+
+# Firewall: enable it automatically (no questions) and allow ALL ports 1-65535 TCP+UDP.
+# The SSH port is always allowed first, so you can never lock yourself out.
+firewall_open_all() {
+  local sshp
+  echo "=========== Firewall ==========="
+  command -v ufw >/dev/null 2>&1 || apt_fix_install ufw || { note_issue "ufw could not be installed"; return 1; }
+  sshp="$(ss -tlnp 2>/dev/null | awk '/sshd/{n=split($4,a,":"); print a[n]; exit}')"; sshp="${sshp:-22}"
+  ufw allow "$sshp"/tcp >/dev/null 2>&1
+  ufw default allow outgoing >/dev/null 2>&1
+  ufw allow 1:65535/tcp >/dev/null 2>&1
+  ufw allow 1:65535/udp >/dev/null 2>&1
+  ufw --force enable >/dev/null 2>&1
+  if ufw status 2>/dev/null | grep -q "Status: active"; then
+    echo "✅ Firewall is ON and ports 1-65535 (TCP+UDP) are open. SSH port $sshp kept open."
+    echo "   Note: with every port open, the firewall does not block anything."
+  else
+    echo "❌ Firewall could not be enabled."; note_issue "firewall not enabled"; return 1
+  fi
+}
+
+# Certificate for Wings via Let's Encrypt (installs certbot, fixes problems, links it in config.yml)
+cert_auto() {
+  local cfg=/etc/pterodactyl/config.yml domain pubip dnsip ans s stopped="" rc lc lk
+  [[ -f "$cfg" ]] || { echo "❌ $cfg does not exist. Use menu 6 first."; note_issue "config.yml missing, certificate skipped"; return 1; }
+  echo "=========== Auto Certificate (Let's Encrypt) ==========="
+  apt_fix_install certbot openssl curl || { note_issue "certbot install failed"; return 1; }
+  read -r -p "Domain of this node (e.g. in.example.com): " domain || return 1
+  domain="${domain//[[:space:]]/}"
+  [[ -n "$domain" ]] || { echo "No domain, skipped."; return 1; }
+  pubip="$(curl -4 -s --max-time 8 ifconfig.me 2>/dev/null)"
+  dnsip="$(getent ahostsv4 "$domain" 2>/dev/null | awk '{print $1; exit}')"
+  echo "This VPS IP: ${pubip:-unknown}  |  $domain points to: ${dnsip:-nothing}"
+  if [[ -n "$pubip" && "$pubip" != "$dnsip" ]]; then
+    echo "⚠️  DNS does not match this VPS (if you use Cloudflare, set the record to DNS only / grey cloud)."
+    read -r -p "Continue anyway? (yes/no): " ans
+    [[ "${ans,,}" == y* ]] || { note_issue "certificate skipped: DNS mismatch"; return 1; }
+  fi
+  if ss -tln 2>/dev/null | grep -q ':80 '; then
+    echo "Port 80 is busy:"; ss -tlnp 2>/dev/null | grep ':80 '
+    for s in nginx apache2 caddy; do
+      if systemctl is-active --quiet "$s" 2>/dev/null; then systemctl stop "$s" && stopped="$stopped $s"; fi
+    done
+    [[ -n "$stopped" ]] && echo "Temporarily stopped:$stopped (they start again after the certificate)."
+  fi
+  command -v ufw >/dev/null 2>&1 && ufw status 2>/dev/null | grep -q active && ufw allow 80/tcp >/dev/null 2>&1
+  run_spin "Requesting Let's Encrypt certificate" certbot certonly --standalone -d "$domain" --agree-tos --register-unsafely-without-email --non-interactive; rc=$?
+  for s in $stopped; do systemctl start "$s" 2>/dev/null; done
+  if ((rc != 0)); then
+    echo "❌ certbot failed. Last lines of its log:"; tail -n 12 /var/log/letsencrypt/letsencrypt.log 2>/dev/null
+    echo "   Common causes: DNS not pointing here, port 80 closed/blocked, Cloudflare proxy ON, rate limit."
+    note_issue "certificate failed for $domain (see /var/log/letsencrypt/letsencrypt.log)"; return 1
+  fi
+  lc="/etc/letsencrypt/live/$domain/fullchain.pem"; lk="/etc/letsencrypt/live/$domain/privkey.pem"
+  [[ -s "$lc" && -s "$lk" ]] || { echo "❌ Certificate files not found after certbot."; note_issue "certificate files missing"; return 1; }
+  if ! cfg_set_ssl true "$lc" "$lk"; then
+    echo "❌ No api.ssl block in config.yml. Paste the full Panel config (menu 6) and run this again."
+    note_issue "config.yml has no ssl block"; return 1
+  fi
+  echo "✅ Certificate linked in config.yml: $lc"
+  mkdir -p /etc/letsencrypt/renewal-hooks/deploy
+  printf '#!/bin/bash\nsystemctl restart wings\n' > /etc/letsencrypt/renewal-hooks/deploy/wings.sh
+  chmod +x /etc/letsencrypt/renewal-hooks/deploy/wings.sh
+  if run_spin "Testing auto-renew" certbot renew --dry-run; then echo "✅ Auto-renew works (Wings restarts after each renewal)."
+  else echo "⚠️  Auto-renew dry-run failed, check: certbot renew --dry-run"; fi
+  echo "Restarting Wings to load the certificate..."
+  wings_restart_quiet && cert_link_test || note_issue "Wings did not serve the new certificate"
+  echo "⚠️  In the Panel: node FQDN = $domain and 'Communicate Over SSL' = ON."
+}
+
+# Everything in one go: packages -> docker -> wings -> config -> certificate -> firewall -> Wings UP
+full_setup() {
+  local cfg=/etc/pterodactyl/config.yml ans
+  SETUP_ISSUES=""
+  big_loading "Full auto setup"
+  echo "=========== FULL AUTO SETUP ==========="
+  echo "[1/6] Packages (apt, auto-fix on error)..."
+  run_spin "Updating package lists" apt-get update || {
+    run_spin "Repairing packages" bash -c 'dpkg --configure -a; apt-get -f install -y'
+    run_spin "Updating package lists" apt-get update; }
+  apt_fix_install curl ca-certificates openssl certbot ufw tar zstd python3 nano || note_issue "some packages could not be installed"
+  echo "[2/6] Docker..."
+  if ! command -v docker >/dev/null 2>&1; then
+    install_docker || note_issue "Docker install failed (log: $LOG_FILE)"
+  fi
+  systemctl enable --now docker >/dev/null 2>&1 || note_issue "Docker service could not be started"
+  command -v docker >/dev/null 2>&1 && echo "✅ Docker: $(systemctl is-active docker 2>&1)"
+  echo "[3/6] Wings binary + service..."
+  ensure_wings_bin || note_issue "Wings binary download failed"
+  ensure_wings_unit; systemctl daemon-reload 2>/dev/null
+  [[ -x /usr/local/bin/wings ]] && echo "✅ Wings binary present."
+  echo "[4/6] Wings config.yml..."
+  if [[ -f "$cfg" ]] && grep -qE '^[[:space:]]*token:' "$cfg"; then
+    echo "config.yml found with a token."
+    read -r -p "Delete it and paste a NEW one from the Panel? (yes/no, Enter = no): " ans
+    [[ "${ans,,}" == y* ]] && local_wings
+  else
+    echo "No usable config.yml -> opening it so you can paste the Panel config."
+    local_wings
+  fi
+  echo "[5/6] Certificate..."
+  read -r -p "Get a Let's Encrypt certificate now? (yes/no): " ans
+  if [[ "${ans,,}" == y* ]]; then cert_auto; else echo "Skipped (menu c later)."; fi
+  echo "[6/6] Firewall..."
+  firewall_open_all
+  echo ""
+  echo "=========== SETUP SUMMARY ==========="
+  if [[ -n "$SETUP_ISSUES" ]]; then echo "⚠️  Problems found:"; printf '%s' "$SETUP_ISSUES"; else echo "✅ No problems found."; fi
+  echo "Starting Wings and showing logs..."
+  wings_up
+}
+
 # ---------------- MENU ----------------
 menu() {
   while true; do
     echo ""
     echo "=========================================="
-    echo "   Wings Backup Tool  ($HOST)"
+    echo "   Wings Backup & Setup Tool  ($HOST)"
     echo "   $BRAND"
     echo "=========================================="
     if auto_alive; then echo "   Auto backup now: ON ✅"; else echo "   Auto backup now: OFF ❌"; fi
@@ -1089,14 +1581,17 @@ menu() {
     echo "  7) Show status"
     echo "  8) Show logs          (Ctrl+C to stop)"
     echo "  9) Run a test backup now"
+    echo "  a) FULL AUTO SETUP     (docker + wings + certificate + firewall)"
+    echo "  c) Auto certificate    (Let's Encrypt for Wings)"
+    echo "  f) Firewall            (enable + open all ports TCP/UDP)"
     echo "  w) Discord webhook     (change / verify)"
     echo "  g) Gofile API token    (change / verify)"
     echo "  0) Exit"
     echo "------------------------------------------"
-    read -r -p "Choose a number: " c || exit 0
-    case "$c" in [1-9]|w|W|g|G) loading "Running option $c" ;; esac
+    read -r -p "Choose: " c || exit 0
+    case "$c" in [2-8]|c|C|f|F|w|W|g|G) loading "Running option $c" ;; esac
     case "$c" in
-      1) ask_interval || exit 0; start_auto nofollow ;;
+      1) ensure_credentials || continue; ask_interval || exit 0; start_auto nofollow ;;
       2) read -r -p "Enter a Gofile link or direct URL: " l || exit 0
          if [[ -n "$l" ]]; then restore_wings "$l"; else echo "No link given, back to the menu."; fi ;;
       3) stop_auto ;;
@@ -1105,27 +1600,34 @@ menu() {
       6) local_wings ;;
       7) status_auto ;;
       8) tail -n 40 -f "$LOG_FILE" ;;
-      9) run_backup ;;
+      9) ensure_credentials || continue; run_backup ;;
+      a|A) full_setup ;;
+      c|C) cert_auto ;;
+      f|F) firewall_open_all ;;
       w|W) webhook_setup ;;
       g|G) gofile_setup ;;
       0) exit 0 ;;
-      *) echo "Galat number, 0-9, w or g." ;;
+      *) echo "Wrong choice. Use 0-9, a, c, f, w or g." ;;
     esac
   done
 }
 
 case "${1:-}" in
   "")      menu ;;
-  auto)    if [[ "${2:-}" =~ ^[0-9]+$ ]] && (( ${2} >= 1 )); then set_interval "$2"
+  auto)    ensure_credentials || exit 1
+           if [[ "${2:-}" =~ ^[0-9]+$ ]] && (( ${2} >= 1 )); then set_interval "$2"
            elif [[ -t 0 ]]; then ask_interval || exit 0; fi
            start_auto ;;
-  auto-bg) start_auto nofollow ;;
+  auto-bg) ensure_credentials || exit 1; start_auto nofollow ;;
   stop)    stop_auto ;;
   status)  status_auto ;;
   logs)    tail -n 40 -f "$LOG_FILE" ;;
-  test)    wings_check >/dev/null 2>&1; run_backup ;;
+  test)    ensure_credentials || exit 1; wings_check >/dev/null 2>&1; run_backup ;;
   restore) restore_wings "${2:-}" ;;
   wings-up) wings_up ;;
+  setup)   full_setup ;;
+  cert-auto) cert_auto ;;
+  firewall) firewall_open_all ;;
   webhook) webhook_setup ;;
   gofile)  gofile_setup ;;
   cert)    cert_menu ;;
@@ -1133,21 +1635,21 @@ case "${1:-}" in
   report)  issue_report ;;
   local)   local_wings ;;
   loop)    loop ;;
-  *) echo "Usage: wingsbackup [webhook|gofile|auto [minutes]|stop|status|logs|test|restore <link>|wings-up|cert|cert-check|local|report]"; exit 1 ;;
+  *) echo "Usage: wingsbackup [setup|auto [minutes]|stop|status|logs|test|restore <link>|wings-up|cert|cert-auto|cert-check|firewall|webhook|gofile|local|report]"; exit 1 ;;
 esac
-EOF
+EOF_TOOL
 if chmod 755 /usr/local/bin/wings-backup.sh.new && bash -n /usr/local/bin/wings-backup.sh.new \
    && mv -f /usr/local/bin/wings-backup.sh.new /usr/local/bin/wings-backup.sh \
    && ln -sf /usr/local/bin/wings-backup.sh /usr/local/bin/wingsbackup; then
   echo "Installed. (To open the menu again run: wingsbackup)"
   if [ "$WAS_ON" = 1 ]; then echo "Auto backup was ON before -> it is now OFF. Press 1 in the menu when you want to turn it ON."
   else echo "Auto backup is OFF. Press 1 in the menu to turn it ON."; fi
+  echo "The Discord webhook and the Gofile token are asked when you press 1 (Auto backup ON)."
+  echo "Tip: press 'a' in the menu for FULL AUTO SETUP (docker + wings + certificate + firewall)."
   if ( : </dev/tty ) 2>/dev/null; then
-    if ! wingsbackup webhook </dev/tty; then echo "Webhook not verified. Run again: wingsbackup webhook"
-    elif ! wingsbackup gofile </dev/tty; then echo "Gofile token not verified. Run again: wingsbackup gofile"
-    else wingsbackup </dev/tty; fi
+    wingsbackup </dev/tty
   else
-    echo "No terminal found. First register: wingsbackup webhook, then: wingsbackup gofile, then open the menu: wingsbackup"
+    echo "No terminal found. Open the menu with: wingsbackup"
   fi
 else
   rm -f /usr/local/bin/wings-backup.sh.new
