@@ -317,29 +317,17 @@ touch /var/log/wings-backup.log; DL_CMDLOG=/var/log/wings-backup.log
 
 big_loading "Starting Wings Backup installer"
 
-# ===== First detect whether auto backup is already running; if it is, stop it completely =====
-WAS_ON=0
+# ===== Detect whether auto backup is already running. If it is, it is KEPT running (timer is not touched) =====
+WAS_ON=0; BUSY=0
 LOOP_RE='^(/usr/bin/)?bash /usr/local/bin/wings-backup\.sh loop$'
-tree_pids() { local c; echo "$1"; for c in $(pgrep -P "$1" 2>/dev/null); do tree_pids "$c"; done; }
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
-  { systemctl is-active --quiet wings-autobackup || systemctl is-enabled --quiet wings-autobackup; } 2>/dev/null && WAS_ON=1
-  systemctl disable --now wings-autobackup >/dev/null 2>&1 || true
+  systemctl is-active --quiet wings-autobackup 2>/dev/null && WAS_ON=1
 fi
-OLD_PIDS="$( { [ -f /run/wings-backup.pid ] && cat /run/wings-backup.pid; pgrep -f "$LOOP_RE"; } 2>/dev/null | sort -u )"
-ALL=""
-for p in $OLD_PIDS; do
-  kill -0 "$p" 2>/dev/null || continue
-  WAS_ON=1; ALL="$ALL $(tree_pids "$p" | tr '\n' ' ')"
-done
-if [ -n "$ALL" ]; then
-  echo "Auto backup was already running -> stopping it..."
-  kill -TERM $ALL 2>/dev/null
-  for i in 1 2 3 4 5; do sleep 1; kill -0 $ALL 2>/dev/null || break; done
-  kill -KILL $ALL 2>/dev/null
-fi
-rm -f /run/wings-backup.pid /run/wings-backup.loop.lock /etc/wings-backup.conf
-sed -i '/^NEXT=/d;/^RUNNING=/d' /var/lib/wings-backup.state 2>/dev/null || true   # clear the timer: pressing ON later starts a fresh timer
-[ "$WAS_ON" = 1 ] && echo "Old auto backup stopped." || echo "Auto backup was not running."
+if [ -f /run/wings-backup.pid ] && kill -0 "$(cat /run/wings-backup.pid 2>/dev/null)" 2>/dev/null; then WAS_ON=1; fi
+pgrep -f "$LOOP_RE" >/dev/null 2>&1 && WAS_ON=1
+grep -q '^RUNNING=1' /var/lib/wings-backup.state 2>/dev/null && [ "$WAS_ON" = 1 ] && BUSY=1
+rm -f /etc/wings-backup.conf
+if [ "$WAS_ON" = 1 ]; then echo "Auto backup is running ✅ - it will stay ON (the timer is not reset)."; else echo "Auto backup is not running."; fi
 for c in curl python3 zstd; do
   command -v "$c" >/dev/null 2>&1 || run_spin "Installing $c" bash -c "apt-get update && apt-get install -y $c"
 done
@@ -623,10 +611,11 @@ run_backup() {
   exec 9>"$LOCK_FILE"
   flock -n 9 || { log "A backup is already running, skipping"; return 2; }
 
-  local ts out ext paths=() p rc size link comp cnt total tsz
-  ts="$(date -u +%Y%m%d-%H%M%S)"
+  local ts out ext paths=() p rc size link comp cnt total tsz asz t_start ttot
+  ts="$(date -u +%Y%m%d-%H%M%S)"; t_start=$SECONDS
   cnt="$(state_get COUNT)"; cnt=$(( ${cnt:-0} + 1 ))   # the number of this backup
 
+  if compgen -G "$BACKUP_DIR/*-wings-*.tar.*" >/dev/null; then log "An old archive was found in $BACKUP_DIR -> deleting it before the new backup"; fi
   cleanup_zips   # remove leftover incomplete/failed archives (to save storage)
 
   wings_check >/dev/null 2>&1
@@ -658,20 +647,31 @@ run_backup() {
     log "tar FAILED (rc=$rc)"; discord_send "❌ Wings backup failed on \`$HOST\` ($ts) — tar error, see log: $LOG_FILE"
     rm -f -- "$out"; flock -u 9; return 1
   fi
-  size="$(du -h "$out" | awk '{print $1}')"
+  size="$(du -h "$out" | awk '{print $1}')"; asz="$(stat -c%s "$out" 2>/dev/null)"
   log "Archive ready: $out ($size). Starting Gofile upload..."
 
   if link="$(upload_gofile "$out")"; then
     log "Uploaded: $link"
-    state_set COUNT "$cnt"; state_set LAST "$(date +%s)"
+    state_set COUNT "$cnt"; state_set LAST "$(date +%s)"; state_set LASTLINK "$link"; state_set LASTSIZE "${asz:-0}"
     rm -f -- "$out"      # only the archive we created is deleted, never the Wings data
     log "Local archive deleted (Wings data is safe)"
+    if [[ -t 1 ]]; then
+      ht ttot $((SECONDS - t_start))
+      echo ""
+      echo "=========== Backup #$cnt finished ==========="
+      echo "  🔗 Gofile link : $link"
+      echo "  📦 Size        : $size"
+      echo "  ⏱️  Total time  : $ttot"
+      echo "  💬 The same link was sent to Discord."
+      echo "  🔍 To test this backup: menu v (downloads it and checks it, nothing is restored)."
+    fi
     discord_send "✅ **Wings backup #$cnt ready** — \`$HOST\`
 **Size:** $size  |  **Time (UTC):** $ts
 **Gofile link:** $link
 🗑️ Archive deleted from the VPS (Wings data is safe)."
   else
     log "Upload failed - archive kept: $out"
+    if [[ -t 1 ]]; then ht ttot $((SECONDS - t_start)); echo ""; echo "❌ Upload failed after $ttot. The archive is kept at $out (see the log: menu 8)."; fi
     discord_send "❌ Gofile upload failed on \`$HOST\` ($ts, $size). Archive is kept on the VPS: \`$out\` (it is deleted before the next backup). Log: $LOG_FILE"
   fi
 
@@ -685,7 +685,7 @@ loop() {
   flock -w 20 7 || { log "Auto backup loop is already running, closing the new one"; exit 0; }
   echo $$ > "$PID_FILE"
   trap 'rm -f "$PID_FILE"; exit 0' TERM INT
-  local next now saved running
+  local next now saved running sv iv sl shown
   now=$(date +%s)
   saved="$(state_get NEXT)"; running="$(state_get RUNNING)"
   log "Auto backup loop started (every ${INTERVAL}s)"
@@ -702,13 +702,30 @@ loop() {
   fi
   state_set NEXT "$next"
   while true; do
-    now=$(date +%s)
-    ((next > now)) && { log "Next backup at $(date -d "@$next" '+%T')"; sleep $((next - now)) 7>&- & wait $!; }
+    # wait until the next backup time. The saved timer and interval are re-read every few seconds,
+    # so changing the time (menu i) works while auto backup keeps running - no restart needed.
+    shown=0
+    while :; do
+      now=$(date +%s)
+      sv="$(state_get NEXT)"; [[ "$sv" =~ ^[0-9]+$ ]] && next=$sv
+      iv="$(state_get INTERVAL)"; [[ "$iv" =~ ^[0-9]+$ ]] && ((iv > 0)) && INTERVAL=$iv
+      ((next <= now)) && break
+      if ((next != shown)); then log "Next backup at $(date -d "@$next" '+%F %T') (interval ${INTERVAL}s)"; shown=$next; fi
+      sl=$((next - now)); ((sl > 15)) && sl=15
+      sleep "$sl" 7>&- & wait $!
+    done
     next=$((next + INTERVAL))
     state_set NEXT "$next"; state_set RUNNING 1
     run_backup || log "This backup did not complete, will try again next time (auto backup is still ON)"
     state_set RUNNING 0
-    now=$(date +%s); ((next < now)) && next=$now
+    iv="$(state_get INTERVAL)"; [[ "$iv" =~ ^[0-9]+$ ]] && ((iv > 0)) && INTERVAL=$iv
+    now=$(date +%s)
+    if [[ "$(state_get RESCHED)" == "1" ]]; then
+      state_del RESCHED; next=$((now + INTERVAL))
+      log "Backup time was changed -> the new interval (${INTERVAL}s) starts now"
+    else
+      ((next < now)) && next=$now
+    fi
     state_set NEXT "$next"
   done
 }
@@ -827,7 +844,7 @@ stop_auto() {
     systemctl disable --now "$UNIT" >/dev/null 2>&1
   fi
   kill_loops && was=1          # also clean up any leftover loop / running upload
-  [[ "${1:-}" == "keep" ]] || { state_del NEXT; state_del RUNNING; }   # real OFF: timer reset; use keep if the timer must resume on restart
+  [[ "${1:-}" == "keep" ]] || { state_del NEXT; state_del RUNNING; state_del RESCHED; }   # real OFF: timer reset; use keep if the timer must resume on restart
   if ((was)); then echo "Auto backup OFF."; else echo "Auto backup was not running."; fi
 }
 
@@ -902,6 +919,99 @@ valid_archive() { [[ -s "$1" ]] && [[ "$(stat -c%s "$1")" -gt 1024 ]] && tar -tf
 
 install_docker() { run_spin "Installing Docker" bash -c 'curl -fsSL https://get.docker.com | sh'; }
 
+# ---------------- VPS TYPE (KVM / LXC / OpenVZ / Docker ...) + DOCKER CHECK ----------------
+# Sets VIRT (kvm, lxc, openvz, docker, none ...) and VIRT_KIND (full | container | unknown)
+detect_virt() {
+  VIRT="$(systemd-detect-virt 2>/dev/null)"
+  if [[ -z "$VIRT" || "$VIRT" == none ]]; then
+    if [[ -f /.dockerenv ]]; then VIRT=docker
+    elif grep -qaE 'container=lxc' /proc/1/environ 2>/dev/null; then VIRT=lxc
+    elif [[ -d /proc/vz && ! -d /proc/bc ]]; then VIRT=openvz
+    else VIRT="${VIRT:-none}"; fi
+  fi
+  case "$VIRT" in
+    kvm|qemu|vmware|microsoft|xen|oracle|parallels|bochs|bhyve|amazon|google|zvm|acrn|none) VIRT_KIND=full ;;
+    lxc|lxc-libvirt|openvz|docker|podman|systemd-nspawn|wsl|proot|rkt) VIRT_KIND=container ;;
+    *) VIRT_KIND=unknown ;;
+  esac
+}
+
+virt_report() {
+  local arch wb
+  detect_virt
+  arch="$(uname -m)"; [[ "$arch" == "x86_64" ]] && wb=amd64 || wb=arm64
+  echo "=========== VPS type ==========="
+  echo "  Virtualization : $VIRT ($VIRT_KIND)"
+  echo "  CPU / Wings    : $arch -> Wings build linux_$wb (picked automatically)"
+  if have_systemd; then echo "  systemd        : yes (Wings runs as a service)"; else echo "  systemd        : no (Wings runs as a background process)"; fi
+  case "$VIRT_KIND" in
+    full)      echo "  ✅ Full virtual machine / server - Docker and Wings work normally." ;;
+    container) echo "  ⚠️  Container-type VPS ($VIRT) - Docker only works if the provider allowed it (nesting / privileged mode)." ;;
+    *)         echo "  ⚠️  Unknown VPS type - the tool will test whether Docker really works." ;;
+  esac
+}
+
+docker_advice() {
+  case "$VIRT" in
+    lxc|lxc-libvirt) echo "  LXC container: ask your provider to enable container nesting (Proxmox: Options -> Features -> Nesting; LXD: security.nesting=true), or choose a KVM VPS." ;;
+    openvz)          echo "  OpenVZ normally cannot run Docker, and Wings needs Docker. You need a KVM (full virtual machine) VPS." ;;
+    docker|podman)   echo "  You are inside a Docker/Podman container. Wings needs a Docker engine: run this container with --privileged (Docker-in-Docker), or install Wings on a KVM VPS / the host itself." ;;
+    *)               echo "  Check: journalctl -u docker -n 50  and that the kernel supports overlay + cgroups." ;;
+  esac
+}
+
+docker_start() {
+  if have_systemd; then systemctl enable --now docker >/dev/null 2>&1 || true
+  elif ! pgrep -x dockerd >/dev/null 2>&1; then ( setsid nohup dockerd >> /var/log/dockerd.log 2>&1 < /dev/null & ); fi
+}
+docker_restart() {
+  if have_systemd; then systemctl restart docker >/dev/null 2>&1 || true
+  else pkill -x dockerd 2>/dev/null; sleep 2; docker_start; fi
+}
+# waits up to 30 s until the Docker engine really answers
+docker_ready() {
+  local i
+  for i in $(seq 1 15); do docker info >/dev/null 2>&1 && return 0; sleep 2; done
+  return 1
+}
+# container VPS: Docker often cannot use overlay2 -> try fuse-overlayfs (the old daemon.json is backed up)
+docker_fix_container() {
+  run_spin "Installing fuse-overlayfs" apt-get install -y fuse-overlayfs || return 1
+  mkdir -p /etc/docker
+  [[ -f /etc/docker/daemon.json ]] && cp -p /etc/docker/daemon.json "/etc/docker/daemon.json.bak-$(date +%s)"
+  echo '{"storage-driver":"fuse-overlayfs"}' > /etc/docker/daemon.json
+  docker_restart
+}
+
+# Makes sure Docker is installed AND really working (quiet when it already works)
+docker_setup() {
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then return 0; fi
+  virt_report
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "Docker not found, installing..."
+    install_docker || command -v docker >/dev/null 2>&1 || { echo "❌ Docker install failed (log: $LOG_FILE)"; docker_advice; return 1; }
+  fi
+  docker_start
+  if docker_ready; then echo "✅ Docker is working."; return 0; fi
+  if [[ "$VIRT_KIND" == "container" ]]; then
+    echo "Docker did not start in this container VPS -> trying the container-friendly storage driver (fuse-overlayfs)..."
+    if docker_fix_container && docker_ready; then echo "✅ Docker is working (fuse-overlayfs)."; return 0; fi
+  fi
+  echo "❌ Docker is not working on this VPS."
+  docker_advice
+  have_systemd && journalctl -u docker -n 8 --no-pager 2>/dev/null
+  return 1
+}
+
+# Menu d: shows the VPS type and whether Docker works
+vps_check() {
+  virt_report
+  echo ""
+  if ! command -v docker >/dev/null 2>&1; then echo "  ℹ️  Docker is not installed yet (it is installed automatically by menu a or 4)."
+  elif docker info >/dev/null 2>&1; then echo "  ✅ Docker is installed and working ($(docker --version 2>/dev/null | cut -d, -f1))."
+  else echo "  ❌ Docker is installed but NOT working."; docker_advice; fi
+}
+
 restore_wings() {
   local src="$1" tmp="/root/wings-restore" f url tok res code alt ans port
   mkdir -p "$tmp"; f="$tmp/wings-backup.archive"; rm -f "$f"
@@ -949,10 +1059,7 @@ restore_wings() {
 
   flock -u 9
   echo "[5/7] Docker check..."
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "Docker not found, installing..."
-    install_docker || { echo "Docker install failed (log: $LOG_FILE)"; return 1; }
-  fi
+  docker_setup || return 1
   systemctl enable --now docker >/dev/null 2>&1 || true
 
   echo "[6/7] Checking Wings binary + service..."
@@ -1039,10 +1146,7 @@ wings_up() {
   [[ -f "$cfg" ]] || { echo "❌ $cfg does not exist. Use menu 6 (Local Wings) or 2 (restore) first."; return 1; }
   grep -qE '^[[:space:]]*token:' "$cfg" || { echo "❌ config.yml has no token (empty/incomplete). Use menu 6 to paste the config from the Panel."; return 1; }
   ensure_wings_bin || return 1
-  if ! command -v docker >/dev/null 2>&1; then
-    echo "Docker not found, installing..."
-    install_docker || { echo "❌ Docker install failed (log: $LOG_FILE)"; return 1; }
-  fi
+  docker_setup || { echo "❌ Docker is not usable on this VPS - Wings cannot run game servers without it (menu d shows the details)."; return 1; }
   if have_systemd; then
     systemctl enable --now docker >/dev/null 2>&1 || true
     ensure_wings_unit
@@ -1375,6 +1479,7 @@ issue_report() {
   {
     echo "===== Wings issue report — $(date '+%F %T') — $HOST ====="
     echo "--- Basic ---"
+    detect_virt; echo "VPS type: $VIRT ($VIRT_KIND) | arch: $(uname -m)"
     if [[ -x /usr/local/bin/wings ]]; then echo "Wings binary: $(/usr/local/bin/wings --version 2>&1 | head -1)"; else echo "Wings binary: NOT FOUND"; fi
     if command -v docker >/dev/null 2>&1; then echo "Docker: $(systemctl is-active docker 2>&1)"; else echo "Docker: NOT FOUND"; fi
     if have_systemd; then echo "Wings service: $(systemctl is-active wings 2>&1)"; else echo "Wings service: (no systemd)"; fi
@@ -1532,11 +1637,7 @@ full_setup() {
     run_spin "Updating package lists" apt-get update; }
   apt_fix_install curl ca-certificates openssl certbot ufw tar zstd python3 nano || note_issue "some packages could not be installed"
   echo "[2/6] Docker..."
-  if ! command -v docker >/dev/null 2>&1; then
-    install_docker || note_issue "Docker install failed (log: $LOG_FILE)"
-  fi
-  systemctl enable --now docker >/dev/null 2>&1 || note_issue "Docker service could not be started"
-  command -v docker >/dev/null 2>&1 && echo "✅ Docker: $(systemctl is-active docker 2>&1)"
+  docker_setup || note_issue "Docker is not working on this VPS type ($VIRT) - see the advice above"
   echo "[3/6] Wings binary + service..."
   ensure_wings_bin || note_issue "Wings binary download failed"
   ensure_wings_unit; systemctl daemon-reload 2>/dev/null
@@ -1562,15 +1663,223 @@ full_setup() {
   wings_up
 }
 
+# Change the backup time (minutes) - works while auto backup is running, no need to turn it OFF/ON
+change_interval() {
+  local m="${1:-}" old="$INTERVAL" now
+  echo "=========== Change backup time ==========="
+  echo "Current interval: $(iv_txt)"
+  if [[ "$m" =~ ^[0-9]+$ ]] && ((m >= 1 && m <= 10080)); then set_interval "$m"; else ask_interval || return 1; fi
+  if ((INTERVAL == old)); then echo "The interval did not change."; return 0; fi
+  now=$(date +%s)
+  if auto_alive; then
+    if [[ "$(state_get RUNNING)" == "1" ]]; then
+      state_set RESCHED 1
+      echo "A backup is running right now - it is NOT interrupted."
+      echo "The new interval ($(iv_txt)) starts counting when this backup finishes."
+    else
+      state_set NEXT $((now + INTERVAL))
+      echo "✅ Next backup at $(date -d "@$((now + INTERVAL))" '+%F %T'), then every $(iv_txt). Auto backup keeps running."
+    fi
+  else
+    echo "Auto backup is OFF - the new interval is saved and used when you turn it ON (menu 1)."
+  fi
+}
+
+# ---------------- NETWORK TEST + AUTO BACKUP HEALTH TEST ----------------
+# Fills the BPATHS array with the same paths a real backup would archive
+build_paths() {
+  local p; BPATHS=()
+  wings_check >/dev/null 2>&1
+  for p in $BACKUP_PATHS "$DATA_DIR"; do
+    [[ -e "$p" ]] || continue
+    case " ${BPATHS[*]:-} " in *" $p "*) continue ;; esac
+    if [[ "$p" == "$DATA_DIR" && "$DATA_DIR" == /var/lib/pterodactyl/* ]]; then continue; fi
+    BPATHS+=("$p")
+  done
+}
+
+# Measures the internet speed of this VPS and tells how long one backup upload will take
+net_test() {
+  local tmp res pid dl=0 ul=0 gf gfok=0 bytes est secs ratio=80 s1 s2 s3 s4 s5 s6 s7 sug lastsz
+  echo "=========== Network test ==========="
+  echo "Checking Gofile..."
+  gf="$(curl -sS --max-time 10 -o /dev/null -w '%{time_connect}' https://api.gofile.io/ 2>/dev/null)" && gfok=1
+  if ((gfok)); then
+    gf="$(awk -v t="$gf" 'BEGIN{printf "%d", t*1000}')"; echo "  ✅ Gofile is reachable (connect time ${gf} ms)"
+  else echo "  ❌ Gofile is NOT reachable from this VPS - uploads will fail until this is fixed."; fi
+  tmp="$(mktemp)"; res="$(mktemp)"
+  curl -sS --max-time 120 -o "$tmp" -w '%{speed_download}' "https://speed.cloudflare.com/__down?bytes=25000000" > "$res" 2>/dev/null 9>&- &
+  pid=$!
+  progress_monitor "$pid" 25000000 "Download speed test (25 MB)" "file:$tmp"
+  dl="$(cat "$res")"; dl="${dl%.*}"; [[ "$dl" =~ ^[0-9]+$ ]] || dl=0
+  head -c 20000000 /dev/zero > "$tmp"
+  curl -sS --max-time 180 -F "file=@$tmp" -o /dev/null -w '%{speed_upload}' "https://speed.cloudflare.com/__up" > "$res" 2>/dev/null 9>&- &
+  pid=$!
+  progress_monitor "$pid" 20000000 "Upload speed test (20 MB)" io
+  ul="$(cat "$res")"; ul="${ul%.*}"; [[ "$ul" =~ ^[0-9]+$ ]] || ul=0
+  rm -f "$tmp" "$res"
+  hb s1 "$dl"; hb s2 "$ul"
+  echo ""
+  echo "  Download speed : $s1/s  (about $((dl * 8 / 1000000)) Mbit/s)"
+  echo "  Upload speed   : $s2/s  (about $((ul * 8 / 1000000)) Mbit/s)   <- this decides how fast backups are uploaded"
+  if ((ul == 0)); then
+    echo "  ❌ The speed test could not finish (no internet, or the test server is blocked). Try again in a minute."; return 1
+  fi
+  build_paths
+  if ((${#BPATHS[@]} == 0)); then echo "  ⚠️  No Wings files found, so the backup time cannot be estimated."; return 0; fi
+  bytes="$(measure_size "${BPATHS[@]}")"
+  est=$((bytes * ratio / 100)); secs=$((est / ul))
+  hb s3 "$bytes"; hb s4 "$est"; ht s5 "$secs"
+  echo ""
+  echo "  Wings data to back up    : $s3"
+  echo "  Archive size (estimated) : about $s4  (backups of game data usually shrink to ~80%)"
+  echo "  Upload time (estimated)  : about $s5   (plus a few minutes to compress)"
+  if ((secs + 300 > INTERVAL)); then
+    sug=$(( (secs * 13 / 10 + 600 + 59) / 60 ))
+    echo "  ⚠️  Your auto backup interval is $(iv_txt), but one backup needs about $s5 - backups would run back to back."
+    echo "      Suggested interval: at least $sug minutes   ->   wingsbackup auto $sug"
+  else
+    echo "  ✅ Your interval ($(iv_txt)) is long enough for one backup to finish."
+  fi
+  lastsz="$(state_get LASTSIZE)"
+  if [[ "$lastsz" =~ ^[0-9]+$ ]] && ((lastsz > 0 && dl > 0)); then
+    hb s6 "$lastsz"; ht s7 $((lastsz / dl))
+    echo "  📥 Downloading your last backup ($s6) for a restore would take about $s7 at this download speed."
+  elif ((dl > 0)); then
+    ht s7 $((est / dl)); echo "  📥 Downloading a backup for a restore would take about $s7 at this download speed."
+  fi
+}
+
+# Downloads a backup from Gofile, tests the archive and shows what is inside. Nothing is restored.
+verify_backup() {
+  local link ans dir f code total avail t0 el size speed comp list rc files servers s1 s2 s3 s4 ok=1 summary
+  echo "=========== Backup download + check test ==========="
+  echo "This downloads a backup from Gofile and checks it. Nothing is restored - your live Wings data is NOT touched."
+  link="$(state_get LASTLINK)"
+  if [[ -n "$link" ]]; then
+    read -r -p "Gofile link (Enter = your last backup: $link): " ans || return 1
+    [[ -n "${ans//[[:space:]]/}" ]] && link="${ans//[[:space:]]/}"
+  else
+    read -r -p "Paste the Gofile link of a backup: " link || return 1
+    link="${link//[[:space:]]/}"
+  fi
+  [[ -n "$link" ]] || { echo "No link, cancelled."; return 1; }
+  dir="/root/wings-verify"; rm -rf "$dir"; mkdir -p "$dir"; f="$dir/backup.archive"
+  command -v zstd >/dev/null 2>&1 || apt-get install -y zstd >/dev/null 2>&1 || true
+  if [[ "$link" =~ gofile\.io/d/ ]]; then
+    code="${link%/}"; code="${code##*/}"; total="$(gofile_total_size "$code")"
+  else total=0; fi
+  avail="$(df -B1 --output=avail /root 2>/dev/null | tail -1 | tr -d ' ')"; avail="${avail:-0}"
+  if ((total > 0)); then
+    hb s1 "$total"; hb s2 "$avail"
+    echo "Backup size: $s1  |  free disk space: $s2"
+    if ((avail < total + total / 10)); then echo "❌ Not enough free disk space to download this backup."; rm -rf "$dir"; return 1; fi
+    read -r -p "Download it now? (yes/no): " ans || return 1
+    [[ "${ans,,}" == y* ]] || { echo "Cancelled."; rm -rf "$dir"; return 1; }
+  fi
+  t0=$SECONDS
+  if [[ "$link" =~ gofile\.io/d/ ]]; then gofile_download "$link" "$f"; else download_tracked "$link" "$f"; fi
+  rc=$?
+  if ((rc != 0)) || [[ ! -s "$f" ]]; then echo "❌ Download failed."; rm -rf "$dir"; return 1; fi
+  el=$((SECONDS - t0)); ((el < 1)) && el=1
+  size="$(stat -c%s "$f")"; speed=$((size / el))
+  comp=(-I zstd); [[ "$(head -c2 "$f" | od -An -tx1 | tr -d ' ')" == "1f8b" ]] && comp=(-z)
+  list="$dir/list.txt"
+  exec 8<"$f"
+  tar "${comp[@]}" -tf - <&8 > "$list" 2>> "$LOG_FILE" 9>&- &
+  progress_monitor $! "$size" "Testing the archive (reading every file)" fd:8; rc=$?
+  exec 8<&-
+  echo ""
+  hb s1 "$size"; ht s2 "$el"; hb s3 "$speed"
+  echo "  📥 Downloaded $s1 in $s2 (average $s3/s)"
+  if ((rc != 0)); then
+    echo "  ❌ The archive is DAMAGED or incomplete - a restore from this backup would fail."
+    ok=0; summary="❌ Backup check FAILED on \`$HOST\` - the archive is damaged or incomplete."
+  else
+    files="$(wc -l < "$list")"
+    servers="$(awk -F/ '$4=="volumes" && $5!=""{s[$5]=1} END{n=0; for(k in s) n++; print n}' "$list")"
+    echo "  ✅ Archive is complete and readable ($files files)"
+    echo "  ✅ Server folders inside: $servers"
+    if grep -qx 'etc/pterodactyl/config.yml' "$list"; then echo "  ✅ Wings config.yml is inside"; else echo "  ⚠️  Wings config.yml is NOT inside"; ok=0; fi
+    if grep -qx 'usr/local/bin/wings' "$list"; then echo "  ✅ Wings binary is inside"; else echo "  ⚠️  Wings binary is NOT inside"; fi
+    ht s4 "$el"
+    echo "  ⏱️  A restore from this backup needs about $s4 for the download, plus the extract time."
+    summary="🔍 Backup check OK on \`$HOST\` — $files files, $servers server folders. Downloaded $s1 in $s2 (avg $s3/s)."
+    ((ok)) || summary="⚠️ Backup check on \`$HOST\`: archive readable, but config.yml is missing. Downloaded $s1 in $s2."
+  fi
+  discord_send "$summary" >/dev/null
+  rm -rf "$dir"
+  echo "  🗑️  The downloaded test file was deleted."
+  ((ok))
+}
+
+BAD=0
+chk() { case "$1" in ok) echo "  ✅ $2" ;; warn) echo "  ⚠️  $2" ;; *) echo "  ❌ $2"; BAD=$((BAD + 1)) ;; esac; }
+
+# Checks that everything the auto backup needs is really working
+health_test() {
+  local nx last cnt now rc bytes need avail s1 s2 left probs
+  BAD=0; now=$(date +%s)
+  echo "=========== Auto backup health test ==========="
+  if auto_alive; then chk ok "Auto backup is running in the background (every $(iv_txt))"
+  else chk bad "Auto backup is NOT running - press 1 in the menu to turn it ON"; fi
+  nx="$(state_get NEXT)"
+  if ! auto_alive; then :
+  elif [[ "$nx" =~ ^[0-9]+$ ]]; then
+    left=$((nx - now))
+    if ((left >= 0)); then ht s1 "$left"; chk ok "Next backup at $(date -d "@$nx" '+%F %T') (in $s1)"
+    else chk warn "The timer time has passed - the next backup starts as soon as the running one ends"; fi
+  else chk warn "No timer saved yet (it is created when auto backup is turned ON)"; fi
+  last="$(state_get LAST)"; cnt="$(state_get COUNT)"
+  if [[ "$last" =~ ^[0-9]+$ ]]; then ht s1 $((now - last)); chk ok "Last successful backup: $s1 ago (total successful: ${cnt:-0})"
+  else chk warn "No successful backup yet"; fi
+  if wings_check; then chk ok "Wings data found ($DATA_DIR)"; else chk bad "Wings data NOT found ($DATA_DIR)"; fi
+  if [[ -n "$DISCORD_WEBHOOK_URL" ]]; then
+    if webhook_probe "$DISCORD_WEBHOOK_URL"; then chk ok "Discord webhook works (a test message was sent to your channel)"
+    else chk bad "Discord webhook FAILED (HTTP $WH_CODE) - fix it with w"; fi
+  else chk bad "Discord webhook is not set - set it with w"; fi
+  if [[ -n "$GOFILE_TOKEN" ]]; then
+    gofile_probe "$GOFILE_TOKEN"; rc=$?
+    if ((rc == 0)); then chk ok "Gofile API token is valid (account $GF_ID)"
+    elif ((rc == 2)); then chk bad "Cannot reach Gofile from this VPS"
+    else chk bad "Gofile rejected the API token - fix it with g"; fi
+  else chk bad "Gofile API token is not set - set it with g"; fi
+  build_paths
+  if ((${#BPATHS[@]} > 0)); then
+    bytes="$(measure_size "${BPATHS[@]}")"; need=$((bytes * 80 / 100))
+    avail="$(df -B1 --output=avail "$BACKUP_DIR" 2>/dev/null | tail -1 | tr -d ' ')"; avail="${avail:-0}"
+    hb s1 "$avail"; hb s2 "$need"
+    if ((avail > need)); then chk ok "Free disk space for the archive: $s1 (needed about $s2)"
+    else chk bad "Not enough free disk space for the archive: $s1 free, about $s2 needed"; fi
+  fi
+  if compgen -G "$BACKUP_DIR/*-wings-*.tar.*" >/dev/null; then chk warn "A leftover archive is in $BACKUP_DIR (from a failed upload; it is deleted before the next backup)"; fi
+  probs="$(tail -n 300 "$LOG_FILE" 2>/dev/null | grep -iE 'failed|error' | tail -n 3)"
+  if [[ -n "$probs" ]]; then chk warn "Recent problems in the log:"; echo "$probs" | sed 's/^/        /'; fi
+  echo ""
+  if ((BAD == 0)); then echo "  ✅ Everything needed for auto backup is working."
+  else echo "  ❌ $BAD problem(s) found - fix the ❌ lines above."; fi
+}
+
 # ---------------- MENU ----------------
+# Clears the whole screen (and the scrollback) so the menu always opens fresh at the top
+clear_screen() { [[ -t 1 ]] && printf '\033[2J\033[3J\033[H'; return 0; }
+# After an option finishes: wait for Enter, then the screen is cleared and the menu comes back once
+pause() { [[ -t 0 ]] && read -r -p $'\nPress Enter to go back to the menu... ' _; return 0; }
+
 menu() {
+  local nx
   while true; do
+    clear_screen
     echo ""
     echo "=========================================="
     echo "   Wings Backup & Setup Tool  ($HOST)"
     echo "   $BRAND"
     echo "=========================================="
-    if auto_alive; then echo "   Auto backup now: ON ✅"; else echo "   Auto backup now: OFF ❌"; fi
+    if auto_alive; then
+      echo "   Auto backup now: ON ✅  (every $(iv_txt))"
+      nx="$(state_get NEXT)"
+      [[ "$nx" =~ ^[0-9]+$ ]] && echo "   Next backup at: $(date -d "@$nx" '+%F %T')"
+    else echo "   Auto backup now: OFF ❌"; fi
     echo "------------------------------------------"
     echo "  1) Auto backup ON      (choose the minutes yourself, runs in the background)"
     echo "  2) Restore from backup (enter a Gofile link)"
@@ -1584,30 +1893,40 @@ menu() {
     echo "  a) FULL AUTO SETUP     (docker + wings + certificate + firewall)"
     echo "  c) Auto certificate    (Let's Encrypt for Wings)"
     echo "  f) Firewall            (enable + open all ports TCP/UDP)"
+    echo "  d) VPS type + Docker   (KVM / LXC / OpenVZ / Docker - is Docker working?)"
+    echo "  i) Change backup time  (minutes - works while auto backup is running)"
+    echo "  n) Network test        (VPS speed + how long a backup upload takes)"
+    echo "  t) Auto backup test    (is everything working?)"
+    echo "  v) Backup download test (download a backup + check it, nothing is restored)"
     echo "  w) Discord webhook     (change / verify)"
     echo "  g) Gofile API token    (change / verify)"
     echo "  0) Exit"
     echo "------------------------------------------"
     read -r -p "Choose: " c || exit 0
-    case "$c" in [2-8]|c|C|f|F|w|W|g|G) loading "Running option $c" ;; esac
+    case "$c" in [2-8]|c|C|f|F|w|W|g|G|n|N|t|T|v|V|i|I|d|D) loading "Running option $c" ;; esac
     case "$c" in
-      1) ensure_credentials || continue; ask_interval || exit 0; start_auto nofollow ;;
+      1) ensure_credentials || { pause; continue; }; ask_interval || exit 0; start_auto nofollow; pause ;;
       2) read -r -p "Enter a Gofile link or direct URL: " l || exit 0
-         if [[ -n "$l" ]]; then restore_wings "$l"; else echo "No link given, back to the menu."; fi ;;
-      3) stop_auto ;;
-      4) wings_up ;;
+         if [[ -n "$l" ]]; then restore_wings "$l"; else echo "No link given, back to the menu."; fi; pause ;;
+      3) stop_auto; pause ;;
+      4) wings_up; pause ;;
       5) cert_menu ;;
-      6) local_wings ;;
-      7) status_auto ;;
-      8) tail -n 40 -f "$LOG_FILE" ;;
-      9) ensure_credentials || continue; run_backup ;;
-      a|A) full_setup ;;
-      c|C) cert_auto ;;
-      f|F) firewall_open_all ;;
-      w|W) webhook_setup ;;
-      g|G) gofile_setup ;;
+      6) local_wings; pause ;;
+      7) status_auto; pause ;;
+      8) trap ':' INT; tail -n 40 -f "$LOG_FILE"; trap - INT; echo; pause ;;
+      9) ensure_credentials || { pause; continue; }; run_backup; pause ;;
+      a|A) full_setup; pause ;;
+      c|C) cert_auto; pause ;;
+      f|F) firewall_open_all; pause ;;
+      d|D) vps_check; pause ;;
+      i|I) change_interval; pause ;;
+      n|N) net_test; pause ;;
+      t|T) health_test; pause ;;
+      v|V) verify_backup; pause ;;
+      w|W) webhook_setup; pause ;;
+      g|G) gofile_setup; pause ;;
       0) exit 0 ;;
-      *) echo "Wrong choice. Use 0-9, a, c, f, w or g." ;;
+      *) echo "Wrong choice. Use 0-9, a, c, d, f, i, n, t, v, w or g."; sleep 1 ;;
     esac
   done
 }
@@ -1628,6 +1947,11 @@ case "${1:-}" in
   setup)   full_setup ;;
   cert-auto) cert_auto ;;
   firewall) firewall_open_all ;;
+  interval) change_interval "${2:-}" ;;
+  virt)    vps_check ;;
+  net-test) net_test ;;
+  health)  health_test ;;
+  verify)  verify_backup ;;
   webhook) webhook_setup ;;
   gofile)  gofile_setup ;;
   cert)    cert_menu ;;
@@ -1635,14 +1959,21 @@ case "${1:-}" in
   report)  issue_report ;;
   local)   local_wings ;;
   loop)    loop ;;
-  *) echo "Usage: wingsbackup [setup|auto [minutes]|stop|status|logs|test|restore <link>|wings-up|cert|cert-auto|cert-check|firewall|webhook|gofile|local|report]"; exit 1 ;;
+  *) echo "Usage: wingsbackup [setup|auto [minutes]|stop|status|logs|test|restore <link>|wings-up|cert|cert-auto|cert-check|firewall|virt|interval [minutes]|net-test|health|verify|webhook|gofile|local|report]"; exit 1 ;;
 esac
 EOF_TOOL
 if chmod 755 /usr/local/bin/wings-backup.sh.new && bash -n /usr/local/bin/wings-backup.sh.new \
    && mv -f /usr/local/bin/wings-backup.sh.new /usr/local/bin/wings-backup.sh \
    && ln -sf /usr/local/bin/wings-backup.sh /usr/local/bin/wingsbackup; then
   echo "Installed. (To open the menu again run: wingsbackup)"
-  if [ "$WAS_ON" = 1 ]; then echo "Auto backup was ON before -> it is now OFF. Press 1 in the menu when you want to turn it ON."
+  if [ "$WAS_ON" = 1 ]; then
+    if [ "$BUSY" = 1 ]; then
+      echo "Auto backup is ON ✅ and a backup is running right now - it was left untouched (the new version is used from the next restart)."
+    elif command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && systemctl is-active --quiet wings-autobackup 2>/dev/null; then
+      systemctl restart wings-autobackup >/dev/null 2>&1 && echo "Auto backup is ON ✅ - restarted with the new version, the saved timer continues."
+    else
+      echo "Auto backup is ON ✅ - left running (the new version is used from the next restart)."
+    fi
   else echo "Auto backup is OFF. Press 1 in the menu to turn it ON."; fi
   echo "The Discord webhook and the Gofile token are asked when you press 1 (Auto backup ON)."
   echo "Tip: press 'a' in the menu for FULL AUTO SETUP (docker + wings + certificate + firewall)."
